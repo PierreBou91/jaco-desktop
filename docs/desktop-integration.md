@@ -98,6 +98,24 @@ What the nested runs taught (fixed):
   restore the IBus address file your own test created: the session's own may have been rewritten
   legitimately in the meantime.
 
+## Everyday comfort (plan-next step A, 2026-11-28)
+
+- **Starts at login**: `scripts/autostart.sh` installs `~/.config/systemd/user/jaco.service`, bound
+  to `graphical-session.target` (GNOME exports `WAYLAND_DISPLAY` to the user manager by then, which
+  `ibus address` needs), after `org.freedesktop.IBus.session.GNOME.service`, restarted on failure.
+  A clean stop (SIGTERM) keeps the user's input method, as Ctrl+C does.
+- **One daemon only**: zbus's default name request lets a newcomer replace the owner, which once left
+  a terminal daemon running without its D-Bus name next to the service. The name is now requested
+  without replacement, before IBus is touched: a second daemon that had registered with IBus and
+  left made IBus switch the user's input source to the other daemon's `jaco` engine.
+- **A space between dictations**: the engine now says `ActiveSurroundingText` true and keeps the
+  character before the cursor (`SetSurroundingText`, sent by fields with the SURROUNDING_TEXT
+  capability, waited for up to 150 ms). A space goes before the text after a letter, digit or
+  punctuation; not after a space or an opening bracket or quote, not at the start, not before
+  closing punctuation. Tested in a nested session with a private field ("Bonjour." gives
+  " Ça marche"). ibus-daemon reads `ActiveSurroundingText` once per engine name and keeps it until it
+  restarts, so on a running session it takes effect after the next login.
+
 ## App test matrix
 
 Dictate (or use `TypeText`, see README) into each, with French accents. To fill in.

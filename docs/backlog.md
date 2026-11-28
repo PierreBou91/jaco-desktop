@@ -4,16 +4,13 @@ Parked ideas and open questions, not scheduled. The next steps themselves are pl
 
 ## Open issues
 
-- **Live and replay differ.** In Pierre's 63 s test, Whisper large-v3 live dropped "dis" ("ce que je
-  même avec"); the replay of the saved audio through the same model kept it. Live and replay should
-  cut the audio identically (2026-11-28).
-- **Capitals and full stops at pauses.** Each piece is transcribed as its own sentence, so a pause
-  over 1 s mid-sentence gives "ce que je dis. même avec" (Parakeet) or a capital after a pause.
-- **No space between two dictations** typed one after the other into the same field (needs the text
-  before the cursor from IBus, "surrounding text"; Myna does it).
-- **Silence trimming only partly checked.** A recording where Silero hears no speech gives no text, and
-  pauses are cut out of long dictations, but whether a model still invents text from near silence
-  inside a piece was not measured. Earlier: Cohere turned 3.8 s of a quiet room into "C'est une très
+- **Capitals after a pause** stay ("Même avec" when the model starts the next piece with a capital):
+  only a lowercase continuation is joined (step A). Live text (step B) may give a better signal.
+- **Live equals replay, to confirm live**: fixed and tested on files (step A); the next dictation
+  saved with `--save-audio` and checked with `scripts/compare.sh` will confirm it on the microphone.
+- **Silence trimming only partly checked.** A recording where Silero hears no speech gives no text,
+  but pauses stay inside the pieces (no audio is dropped), and whether a model invents text from
+  near silence inside a piece was not measured. Earlier: Cohere turned 3.8 s of a quiet room into "C'est une très
   bonne chose." (2026-11-28).
 - **Password refusal in a real app** (a Firefox login form): deferred by Pierre on 2026-11-28; so far
   tested only with a private IBus field set to purpose PASSWORD.

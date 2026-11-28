@@ -15,6 +15,14 @@ MODELS=("$@")
 LANG_FOR_FIXED="${JACO_LANG:-fr}" # Canary and Cohere must be told; set JACO_LANG=en for English
 
 echo "recording: $FILE"
+LIVE="${FILE%.wav}.live.txt"
+LIVE_MODEL=""
+if [ -f "$LIVE" ]; then
+  LIVE_MODEL="$(head -1 "$LIVE" | sed -n 's/^# typed live by \([^ ]*\) .*/\1/p')"
+  echo
+  echo "== typed live ($(head -1 "$LIVE" | sed 's/^# typed live by //'))"
+  echo "  $(tail -n +2 "$LIVE")"
+fi
 for m in "${MODELS[@]}"; do
   lang=auto
   case "$m" in canary-*|cohere-*) lang="$LANG_FOR_FIXED" ;; esac
@@ -22,4 +30,11 @@ for m in "${MODELS[@]}"; do
   echo
   echo "== $m (language $lang): $(echo "$out" | grep -o 'wav: .*' | sed 's/^wav: //')"
   echo "$out" | tail -1
+  if [ "$m" = "$LIVE_MODEL" ]; then
+    if [ "$(echo "$out" | tail -1 | sed 's/^  //')" = "$(tail -n +2 "$LIVE")" ]; then
+      echo "  (same as typed live)"
+    else
+      echo "  (DIFFERENT from what was typed live)"
+    fi
+  fi
 done

@@ -116,7 +116,7 @@ fn main() -> Result<()> {
                 models_dir,
             };
             let no_sounds = no_sounds || !c.sounds;
-            let save_audio = save_audio.then(|| {
+            let save_audio = (save_audio || c.save_audio).then(|| {
                 let home = std::env::var_os("HOME").unwrap_or_default();
                 PathBuf::from(home).join(".local/share/jaco/recordings")
             });
@@ -202,5 +202,5 @@ fn run_model(t: &Transcriber, samples: &[f32], vad: bool) -> Result<String> {
     }
     let sentences = jaco_core::segmenter::Segmenter::split(samples)?;
     let texts: Vec<String> = sentences.iter().map(|s| t.transcribe(s)).filter(|t| !t.is_empty()).collect();
-    Ok(texts.join(" "))
+    Ok(jaco_core::text::join_pieces(&texts))
 }

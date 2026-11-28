@@ -20,6 +20,29 @@ pub fn read_wav(path: &Path) -> Result<Vec<f32>> {
     to_16k(wave.samples(), wave.sample_rate() as u32)
 }
 
+/// Writes 16 kHz mono samples as a 32-bit float WAV: exactly the samples, so a replay of a saved
+/// dictation sees what the live one saw (16-bit integers would round them).
+pub fn write_wav_f32(path: &Path, samples: &[f32]) -> Result<()> {
+    let data_len = (samples.len() * 4) as u32;
+    let mut b = Vec::with_capacity(44 + samples.len() * 4);
+    b.extend_from_slice(b"RIFF");
+    b.extend_from_slice(&(36 + data_len).to_le_bytes());
+    b.extend_from_slice(b"WAVEfmt ");
+    b.extend_from_slice(&16u32.to_le_bytes()); // fmt chunk size
+    b.extend_from_slice(&3u16.to_le_bytes()); // IEEE float
+    b.extend_from_slice(&1u16.to_le_bytes()); // mono
+    b.extend_from_slice(&SAMPLE_RATE.to_le_bytes());
+    b.extend_from_slice(&(SAMPLE_RATE * 4).to_le_bytes()); // bytes per second
+    b.extend_from_slice(&4u16.to_le_bytes()); // bytes per frame
+    b.extend_from_slice(&32u16.to_le_bytes()); // bits per sample
+    b.extend_from_slice(b"data");
+    b.extend_from_slice(&data_len.to_le_bytes());
+    for s in samples {
+        b.extend_from_slice(&s.to_le_bytes());
+    }
+    std::fs::write(path, b).with_context(|| format!("cannot write {}", path.display()))
+}
+
 fn to_16k(samples: &[f32], rate: u32) -> Result<Vec<f32>> {
     if rate == SAMPLE_RATE {
         return Ok(samples.to_vec());

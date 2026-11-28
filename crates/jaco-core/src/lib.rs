@@ -7,6 +7,7 @@ pub mod engine;
 pub mod gpu;
 pub mod models;
 pub mod segmenter;
+pub mod text;
 pub mod wer;
 
 /// Audio everywhere in Jaco is 16 kHz mono f32 in [-1, 1].

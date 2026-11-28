@@ -37,6 +37,11 @@ pub struct Segmenter {
     base: usize,
     /// Where the previous sentence ended, in samples since the start.
     last_end: usize,
+    /// Sentence ends found by the detector, waiting for the [`MARGIN`] of audio after them.
+    ends: std::collections::VecDeque<usize>,
+    /// Audio not yet given to the detector: it always gets whole blocks of [`CHUNK`] samples,
+    /// because its handling of long speech depends on how it is called, not only on the audio.
+    leftover: Vec<f32>,
 }
 
 impl Segmenter {
@@ -56,29 +61,43 @@ impl Segmenter {
             ..Default::default()
         };
         let vad = VoiceActivityDetector::create(&config, 2.0 * MAX_SPEECH_SECONDS).ok_or_else(|| anyhow!("cannot start Silero VAD"))?;
-        Ok(Self { vad, audio: Vec::new(), base: 0, last_end: 0 })
+        Ok(Self { vad, audio: Vec::new(), base: 0, last_end: 0, ends: Default::default(), leftover: Vec::new() })
     }
 
     /// Feeds 16 kHz audio, of any length; returns the sentences that ended in it.
     pub fn push(&mut self, samples: &[f32]) -> Vec<Vec<f32>> {
         // In small pieces, taking the sentences out after each: the detector's buffer is bounded.
+        self.leftover.extend_from_slice(samples);
+        let whole = self.leftover.len() / CHUNK * CHUNK;
+        let blocks: Vec<f32> = self.leftover.drain(..whole).collect();
         let mut out = Vec::new();
-        for chunk in samples.chunks(CHUNK) {
-            self.audio.extend_from_slice(chunk);
-            self.vad.accept_waveform(chunk);
-            out.extend(self.pop_all());
+        for block in blocks.chunks(CHUNK) {
+            self.feed(block);
+            out.extend(self.ready(false));
         }
         out
     }
 
+    fn feed(&mut self, block: &[f32]) {
+        self.audio.extend_from_slice(block);
+        self.vad.accept_waveform(block);
+        self.take_ends();
+    }
+
     /// Ends the input; returns the last sentences, including one cut short by the end.
     pub fn finish(&mut self) -> Vec<Vec<f32>> {
+        let rest = std::mem::take(&mut self.leftover);
+        if !rest.is_empty() {
+            self.feed(&rest);
+        }
         self.vad.flush();
-        let out = self.pop_all();
+        self.take_ends();
+        let out = self.ready(true);
         self.vad.reset();
         self.audio.clear();
         self.base = 0;
         self.last_end = 0;
+        self.ends.clear();
         out
     }
 
@@ -90,11 +109,26 @@ impl Segmenter {
         Ok(out)
     }
 
-    fn pop_all(&mut self) -> Vec<Vec<f32>> {
-        let mut out = Vec::new();
+    /// Moves the sentence ends the detector found into `ends`.
+    fn take_ends(&mut self) {
         while let Some(seg) = self.vad.front() {
-            let end = seg.start().max(0) as usize + seg.n().max(0) as usize;
+            self.ends.push_back(seg.start().max(0) as usize + seg.n().max(0) as usize);
             self.vad.pop();
+        }
+    }
+
+    /// The pieces whose end has its margin of audio after it (all of them at the end of input).
+    /// Waiting for that margin, rather than cutting with whatever audio has arrived, makes the
+    /// cuts independent of how the audio comes in: the live dictation and a replay of its
+    /// recording cut in the same places.
+    fn ready(&mut self, all: bool) -> Vec<Vec<f32>> {
+        let fed = self.base + self.audio.len();
+        let mut out = Vec::new();
+        while let Some(&end) = self.ends.front() {
+            if !all && fed < end + MARGIN {
+                break;
+            }
+            self.ends.pop_front();
             let sentence = self.piece_until(end);
             out.extend(split_long(&sentence, MAX_SENTENCE_SECONDS * SAMPLE_RATE as usize));
         }
@@ -144,6 +178,27 @@ fn split_long(samples: &[f32], max: usize) -> Vec<Vec<f32>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Live audio comes in pieces of any size; the cuts must not depend on it. Needs real speech
+    /// (Silero ignores synthetic tones): the 3.5-minute FLEURS file of docs/measurements.md.
+    /// Run with `cargo test -p jaco-core -- --ignored`.
+    #[test]
+    #[ignore = "needs ~/models/stt/fleurs/long-fr.wav"]
+    fn cuts_do_not_depend_on_how_audio_arrives() {
+        let path = crate::default_models_dir().join("fleurs/long-fr.wav");
+        let audio = crate::audio::read_wav(&path).expect("the FLEURS long file");
+        let whole = Segmenter::split(&audio).unwrap();
+        assert!(whole.len() > 5, "only {} pieces: the detector heard little", whole.len());
+        for size in [160, 1234, 1600, 4801] {
+            let mut s = Segmenter::new().unwrap();
+            let mut live = Vec::new();
+            for piece in audio.chunks(size) {
+                live.extend(s.push(piece));
+            }
+            live.extend(s.finish());
+            assert!(whole == live, "pieces of {size} samples cut differently");
+        }
+    }
 
     #[test]
     fn short_speech_stays_whole() {

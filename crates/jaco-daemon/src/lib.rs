@@ -40,14 +40,16 @@ pub fn run<F>(load: F, options: Options) -> Result<()>
 where
     F: FnOnce() -> Result<Transcriber> + Send + 'static,
 {
-    let mut sink = sink::ibus::IbusSink::connect()?;
+    // The D-Bus name first: a second daemon must stop before touching IBus, where registering and
+    // leaving would change the user's input method.
     let (tx, rx) = mpsc::channel();
     let quit = tx.clone();
+    let loaded = tx.clone();
+    let control = ControlService::start(tx)?;
     ctrlc::set_handler(move || {
         let _ = quit.send(Event::Quit);
     })?;
-    let loaded = tx.clone();
-    let control = ControlService::start(tx)?;
+    let mut sink = sink::ibus::IbusSink::connect()?;
     control.set_state("loading", "");
     let model = Arc::new(ModelSlot::default());
     let slot = model.clone();

@@ -67,10 +67,14 @@ not really used; `--debug` shows ONNX Runtime's own logs. Measuring models: `scr
 ## Dictate into any app (Linux, GNOME)
 
 ```sh
-./target/release/jaco daemon                  # keep it running; settings in ~/.config/jaco/config.toml
+./scripts/autostart.sh install                # once: the daemon starts at every login (systemd user service)
 ./scripts/gnome-shortcut.sh install           # once: Super+Alt+Space toggles dictation
-./scripts/gnome-shortcut.sh uninstall         # to remove it
+journalctl --user -u jaco -f                  # its log; ./scripts/autostart.sh restart after a rebuild
 ```
+
+`./scripts/autostart.sh uninstall` and `./scripts/gnome-shortcut.sh uninstall` remove them. To run
+the daemon in a terminal instead (`./target/release/jaco daemon`), stop the service first: a
+second daemon refuses to start.
 
 The settings file is written with the defaults at the first start: Parakeet v3 at full precision
 on the GPU (`./scripts/fetch-models.sh parakeet-v3-fp32` downloads it), language detected on each
@@ -79,9 +83,10 @@ Without an NVIDIA GPU: `provider = "cpu"` and `model = "parakeet-v3"` (the phone
 
 Focus a text field, press `Super+Alt+Space`, speak, press it again: the text appears in the field.
 Dictations of any length work: sentences are cut at your pauses and transcribed while you speak.
+A space is added when the new text would run on from what is before the cursor.
 `--save-audio` keeps each dictation's audio in `~/.local/share/jaco/recordings`, to compare models
 on your own voice with `./scripts/compare.sh`.
-The daemon's terminal logs each step and its timings (never the text itself). It plays a short
+The daemon logs each step and its timings (never the text itself). It plays a short
 rising tone at the start, a falling one at the stop, a low one on error (`--no-sounds` to silence).
 
 The top bar button shows the state and toggles on click:

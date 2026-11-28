@@ -10,6 +10,7 @@ use std::sync::mpsc::Sender;
 use std::time::Instant;
 
 use anyhow::{Context, Result};
+use zbus::fdo::{RequestNameFlags, RequestNameReply};
 use zbus::blocking::{Connection, connection};
 use zbus::interface;
 
@@ -62,10 +63,17 @@ pub struct ControlService {
 impl ControlService {
     pub fn start(events: Sender<Event>) -> Result<Self> {
         let conn = connection::Builder::session()?
-            .name(NAME)?
             .serve_at(PATH, Control { events, state: "idle", last_message: String::new() })?
             .build()
-            .context("cannot take the D-Bus name dev.pbou.Jaco (is another Jaco daemon running?)")?;
+            .context("cannot connect to the session bus")?;
+        // Neither replace another Jaco daemon nor let one replace this one (zbus's default allows
+        // both, which once left two daemons running, one of them deaf).
+        let taken = || anyhow::anyhow!("another Jaco daemon is already running (it owns {NAME}); stop it first");
+        match conn.request_name_with_flags(NAME, RequestNameFlags::DoNotQueue.into()) {
+            Ok(RequestNameReply::PrimaryOwner) => {}
+            Ok(_) | Err(zbus::Error::NameTaken) => return Err(taken()),
+            Err(e) => return Err(e.into()),
+        }
         Ok(Self { conn })
     }
 

@@ -19,6 +19,8 @@ pub struct Config {
     pub threads: i32,
     /// Start, stop and error sounds.
     pub sounds: bool,
+    /// Keep each dictation's audio (and the text typed) in ~/.local/share/jaco/recordings.
+    pub save_audio: bool,
 }
 
 impl Default for Config {
@@ -29,6 +31,7 @@ impl Default for Config {
             language: "auto".into(),
             threads: 8,
             sounds: true,
+            save_audio: false,
         }
     }
 }
@@ -52,6 +55,10 @@ threads = 8
 
 # Short sounds when dictation starts, stops, or fails.
 sounds = true
+
+# Keep each dictation's audio and the text typed, in ~/.local/share/jaco/recordings (only on this
+# computer), to compare models on your own voice with scripts/compare.sh. Delete them when done.
+save_audio = false
 "#;
 
 pub fn default_path() -> PathBuf {
@@ -88,7 +95,10 @@ mod tests {
     fn the_template_reads_as_the_defaults() {
         let c: Config = toml::from_str(TEMPLATE).unwrap();
         let d = Config::default();
-        assert_eq!((c.model, c.provider, c.language, c.threads, c.sounds), (d.model, d.provider, d.language, d.threads, d.sounds));
+        assert_eq!(
+            (c.model, c.provider, c.language, c.threads, c.sounds, c.save_audio),
+            (d.model, d.provider, d.language, d.threads, d.sounds, d.save_audio)
+        );
     }
 
     #[test]

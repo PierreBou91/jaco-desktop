@@ -46,6 +46,10 @@ const CONTENT_TYPE_SETTLE: Duration = Duration::from_millis(50);
 const PURPOSE_PASSWORD: u32 = 8;
 const PURPOSE_PIN: u32 = 9;
 const HINT_HIDDEN_TEXT: u32 = 1 << 12;
+/// The client can send the text around the cursor (IBUS_CAP_SURROUNDING_TEXT).
+const CAP_SURROUNDING_TEXT: u32 = 1 << 5;
+/// That text comes after the focus, through the app: how long to wait for it.
+const SURROUNDING_WAIT: Duration = Duration::from_millis(150);
 
 /// What IBus told our engine about the field it is attached to.
 #[derive(Default, Debug)]
@@ -55,9 +59,19 @@ struct Field {
     client: String,
     purpose: u32,
     hints: u32,
+    /// The field's IBus capabilities (`SetCapabilities`).
+    caps: u32,
+    /// The character just before the cursor (or the selection), once the field has told us;
+    /// `Some(None)` when the cursor is at the start.
+    before_cursor: Option<Option<char>>,
 }
 
 impl Field {
+    /// Whether the field will tell us the text around the cursor.
+    fn sends_surrounding_text(&self) -> bool {
+        self.caps & CAP_SURROUNDING_TEXT != 0
+    }
+
     fn secure(&self) -> bool {
         self.purpose == PURPOSE_PASSWORD || self.purpose == PURPOSE_PIN || self.hints & HINT_HIDDEN_TEXT != 0
     }
@@ -104,6 +118,12 @@ impl IbusSink {
             drop(guard);
             std::thread::sleep(CONTENT_TYPE_SETTLE);
             let f = lock.lock().unwrap();
+            // A field that sends the text around the cursor: give it a moment to arrive.
+            let (f, _) = cvar
+                .wait_timeout_while(f, SURROUNDING_WAIT, |f| {
+                    f.focused && f.sends_surrounding_text() && f.before_cursor.is_none()
+                })
+                .unwrap();
             if !f.focused {
                 bail!(Refused::NoField);
             }
@@ -111,12 +131,14 @@ impl IbusSink {
                 bail!(Refused::SecureField);
             }
             let client = f.client.clone();
+            let before = f.before_cursor.flatten();
             drop(f);
+            let text = with_leading_space(before, text);
             // GNOME Shell can re-apply its input source behind us: check the switch stuck.
             if global_engine(conn)?.as_deref() != Some(ENGINE_NAME) {
                 bail!(Refused::Taken);
             }
-            commit_text(conn, text)?;
+            commit_text(conn, &text)?;
             Ok(client)
         })();
         let committed = t0.elapsed();
@@ -180,6 +202,30 @@ impl TextSink for IbusSink {
             }
             other => other,
         }
+    }
+}
+
+/// A space before the text when it would otherwise run on from what is already in the field: after
+/// a letter, digit or punctuation, not after a space, an opening bracket or quote, or at the start.
+/// Nothing when the field did not say what is before the cursor.
+fn with_leading_space(before: Option<char>, text: &str) -> String {
+    let joins = before.is_some_and(|c| !c.is_whitespace() && !"([{«“‘\"'/-".contains(c));
+    let starts_closing = text.chars().next().is_some_and(|c| ".,;:!?)]}»…".contains(c));
+    if joins && !starts_closing { format!(" {text}") } else { text.to_string() }
+}
+
+/// The IBusText's string: ("IBusText", attachments, text, attributes).
+fn ibus_text_string(v: &Value<'_>) -> Option<String> {
+    let mut v = v;
+    while let Value::Value(inner) = v {
+        v = inner;
+    }
+    match v {
+        Value::Structure(s) => match s.fields().get(2) {
+            Some(Value::Str(t)) => Some(t.to_string()),
+            _ => None,
+        },
+        _ => None,
     }
 }
 
@@ -349,6 +395,7 @@ impl Engine {
         let (lock, cvar) = &*self.field;
         let mut f = lock.lock().unwrap();
         f.focused = focused;
+        f.before_cursor = None; // a new field, or none: what is before its cursor is not known yet
         if let Some(c) = client {
             f.client = c.to_string();
         }
@@ -366,7 +413,9 @@ impl Engine {
     fn set_cursor_location(&self, _x: i32, _y: i32, _w: i32, _h: i32) {}
     fn process_hand_writing_event(&self, _coordinates: Vec<f64>) {}
     fn cancel_hand_writing(&self, _n_strokes: u32) {}
-    fn set_capabilities(&self, _caps: u32) {}
+    fn set_capabilities(&self, caps: u32) {
+        self.field.0.lock().unwrap().caps = caps;
+    }
     fn property_activate(&self, _name: &str, _state: u32) {}
     fn property_show(&self, _name: &str) {}
     fn property_hide(&self, _name: &str) {}
@@ -394,7 +443,16 @@ impl Engine {
     fn page_down(&self) {}
     fn cursor_up(&self) {}
     fn cursor_down(&self) {}
-    fn set_surrounding_text(&self, _text: Value<'_>, _cursor_pos: u32, _anchor_pos: u32) {}
+    /// The text around the cursor (positions in characters). Only the character before the cursor
+    /// is kept, and never logged.
+    fn set_surrounding_text(&self, text: Value<'_>, cursor_pos: u32, anchor_pos: u32) {
+        let Some(t) = ibus_text_string(&text) else { return };
+        let at = cursor_pos.min(anchor_pos) as usize;
+        let before = at.checked_sub(1).and_then(|i| t.chars().nth(i));
+        let (lock, cvar) = &*self.field;
+        lock.lock().unwrap().before_cursor = Some(before);
+        cvar.notify_all();
+    }
     fn panel_extension_received(&self, _event: Value<'_>) {}
     fn panel_extension_register_keys(&self, _data: Value<'_>) {}
 
@@ -410,9 +468,25 @@ impl Engine {
     fn focus_id(&self) -> bool {
         true
     }
-    /// Not yet: we do not read the text around the cursor.
+    /// Yes: we read the character before the cursor, to put a space between two dictations.
+    /// (ibus-daemon reads this once per engine name and keeps it until it restarts.)
     #[zbus(property)]
     fn active_surrounding_text(&self) -> bool {
-        false
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::with_leading_space;
+
+    #[test]
+    fn a_space_only_where_text_would_run_on() {
+        assert_eq!(with_leading_space(Some('.'), "Bonjour"), " Bonjour");
+        assert_eq!(with_leading_space(Some('a'), "suite"), " suite");
+        assert_eq!(with_leading_space(Some(' '), "suite"), "suite");
+        assert_eq!(with_leading_space(Some('('), "suite"), "suite");
+        assert_eq!(with_leading_space(None, "Début"), "Début");
+        assert_eq!(with_leading_space(Some('a'), ", et"), ", et");
     }
 }

@@ -66,3 +66,14 @@ faster, with better punctuation and capitals, and the base for live text). It is
 (the phone runs its int8 export). The other candidates were deleted from this computer; Parakeet int8
 (the phone's file, the CPU fallback) and the test clips stay. Settings live in
 `~/.config/jaco/config.toml`, written with these defaults at the first start.
+
+## 2026-11-28: plan-next step A, everyday comfort
+
+- The daemon runs as a systemd user service (`scripts/autostart.sh`), approved by Pierre (Q2).
+- Live and replay cut identically: recordings are saved as float WAV (16-bit integers changed the
+  samples enough for Whisper to change a word), the detector always gets 0.1 s blocks (its handling
+  of long speech depended on how it was called), and a piece ends only once its 0.5 s margin of
+  audio has arrived. Checked by a test on the FLEURS long file with four arrival sizes.
+- Pieces are joined without the full stop the model puts at a pause when the next piece starts with
+  a lowercase letter (the model's own sign of a continuation).
+- A space is added between two dictations, from the character before the cursor.

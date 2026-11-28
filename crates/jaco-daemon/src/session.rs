@@ -159,22 +159,25 @@ fn run(
         transcribe(&t, &s, &mut out);
     }
     out.after_stop = stopped.elapsed();
-    out.text = texts.join(" ");
+    out.text = jaco_core::text::join_pieces(&texts);
     if let Some(dir) = save_to {
-        save(&dir, &all);
+        let t = model.wait()?;
+        let about = format!("# typed live by {} on {}", t.spec.id, t.options.provider.as_str());
+        if let Err(e) = save(&dir, &all, &about, &out.text) {
+            eprintln!("[jaco] could not save the recording: {e:#}");
+        }
     }
     Ok(out)
 }
 
-/// Saves a recording as `dictation-<unix time>.wav`; a failure is only logged.
-fn save(dir: &std::path::Path, samples: &[f32]) {
+/// Saves a recording as `dictation-<unix time>.wav` (float, exact samples) and the text typed live
+/// next to it, `.live.txt`, so `scripts/compare.sh` can check that a replay gives the same text.
+fn save(dir: &std::path::Path, samples: &[f32], about: &str, text: &str) -> Result<()> {
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    let file = dir.join(format!("dictation-{secs}.wav"));
-    let written = std::fs::create_dir_all(dir).is_ok()
-        && sherpa_onnx::write(&file.to_string_lossy(), samples, SAMPLE_RATE as i32);
-    if written {
-        eprintln!("[jaco] saved the recording to {}", file.display());
-    } else {
-        eprintln!("[jaco] could not save the recording to {}", file.display());
-    }
+    std::fs::create_dir_all(dir)?;
+    let wav = dir.join(format!("dictation-{secs}.wav"));
+    jaco_core::audio::write_wav_f32(&wav, samples)?;
+    std::fs::write(dir.join(format!("dictation-{secs}.live.txt")), format!("{about}\n{text}\n"))?;
+    eprintln!("[jaco] saved the recording to {}", wav.display());
+    Ok(())
 }
