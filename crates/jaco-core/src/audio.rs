@@ -34,6 +34,8 @@ fn to_16k(samples: &[f32], rate: u32) -> Result<Vec<f32>> {
 pub struct Recorder {
     samples: Arc<Mutex<Vec<f32>>>,
     rate: u32,
+    /// Keeps its state between calls, so audio taken in pieces resamples as one stream.
+    resampler: Option<LinearResampler>,
     stop: mpsc::Sender<()>,
     thread: JoinHandle<()>,
     pub device_name: String,
@@ -59,15 +61,44 @@ impl Recorder {
             }
         })?;
         let (rate, device_name) = ready_rx.recv().map_err(|_| anyhow!("microphone thread died"))??;
-        Ok(Self { samples, rate, stop: stop_tx, thread, device_name })
+        let resampler = if rate == SAMPLE_RATE {
+            None
+        } else {
+            Some(
+                LinearResampler::create(rate as i32, SAMPLE_RATE as i32)
+                    .ok_or_else(|| anyhow!("cannot resample from {rate} Hz"))?,
+            )
+        };
+        Ok(Self { samples, rate, resampler, stop: stop_tx, thread, device_name })
     }
 
-    /// Stops recording and returns everything captured, as 16 kHz mono.
-    pub fn stop(self) -> Result<Vec<f32>> {
-        let _ = self.stop.send(());
-        let _ = self.thread.join();
-        let raw = std::mem::take(&mut *self.samples.lock().unwrap());
-        to_16k(&raw, self.rate)
+    /// Returns the audio captured since the last call, as 16 kHz mono; recording goes on.
+    pub fn take(&mut self) -> Vec<f32> {
+        self.drain(false)
+    }
+
+    /// Stops recording and returns what was captured since the last [`Recorder::take`].
+    pub fn stop(self) -> Vec<f32> {
+        let Recorder { samples, resampler, stop, thread, .. } = self;
+        let _ = stop.send(());
+        let _ = thread.join();
+        drain(&samples, resampler.as_ref(), true)
+    }
+
+    pub fn device_rate(&self) -> u32 {
+        self.rate
+    }
+
+    fn drain(&mut self, flush: bool) -> Vec<f32> {
+        drain(&self.samples, self.resampler.as_ref(), flush)
+    }
+}
+
+fn drain(samples: &Mutex<Vec<f32>>, resampler: Option<&LinearResampler>, flush: bool) -> Vec<f32> {
+    let raw = std::mem::take(&mut *samples.lock().unwrap());
+    match resampler {
+        None => raw,
+        Some(r) => r.resample(&raw, flush),
     }
 }
 

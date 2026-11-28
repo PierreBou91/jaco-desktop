@@ -3,14 +3,15 @@
 The desktop sibling of [Jaco](https://github.com/PierreBou91/jaco), the offline speech-to-text app for
 Android: speak, and the text appears in the focused field of any app. Fully offline. Rust, sherpa-onnx.
 
-Phase 1 (now): prove dictation on Linux (GNOME on Wayland, through an IBus input method).
-See `docs/plan-phase1.md`.
+Phase 1, done on 2026-11-28: dictation on Linux (GNOME on Wayland, through an IBus input method),
+from a keyboard shortcut or a top bar button, dictations of any length, several models measured.
+See `docs/plan-phase1.md` and `docs/plan-step3.md`; what was measured and decided is in `docs/`.
 
 ## Layout
 
 | Path | What |
 |---|---|
-| `crates/jaco-core` | Audio in, model catalog, transcription, WER. No platform-specific code. |
+| `crates/jaco-core` | Audio in, sentence cutting (Silero VAD), model catalog, transcription, settings, sounds, WER. No platform-specific code. |
 | `crates/jaco-daemon` | The dictation daemon: D-Bus `Toggle`, records, transcribes, types (IBus). |
 | `crates/jaco-cli` | The `jaco` command, to try and measure models, and run the daemon. |
 | `scripts/fetch-gpu-libs.sh` | Fetches the CUDA build and NVIDIA libraries for the GPU. |
@@ -18,7 +19,11 @@ See `docs/plan-phase1.md`.
 | `gnome-extension/` | The top bar microphone button (GNOME Shell extension). |
 | `scripts/gnome-extension.sh` | Installs or removes that extension. |
 | `scripts/nested-shell.sh` | Tries the extension in a nested GNOME window (needs `mutter-dev-bin`). |
-| `docs/` | Plan, decisions, measurements. |
+| `scripts/fetch-models.sh` | Downloads the heavier GPU models, pinned by commit and SHA-256. |
+| `scripts/bench.sh` | Compares models on the FLEURS test clips (WER and speed). |
+| `scripts/compare.sh` | Replays one of your recordings through several models. |
+| `assets/`, `third_party/` | Silero VAD (built into the binary) and its licence. |
+| `docs/` | Plans, decisions, measurements, desktop integration notes, backlog. |
 
 ## Build
 
@@ -41,26 +46,41 @@ first: the crate copies its libraries next to the binary only when it rebuilds.
 
 ## Try it
 
-Models are sherpa-onnx packages in `~/models/stt` (or `$JACO_MODELS_DIR`).
+Models are sherpa-onnx packages in `~/models/stt` (or `$JACO_MODELS_DIR`):
+
+```sh
+./scripts/fetch-models.sh                     # the default, Parakeet v3 fp32 (2.5 GB, for the GPU)
+./scripts/fetch-models.sh parakeet-v3-int8    # the phone's model (640 MB, for the CPU)
+```
 
 ```sh
 ./target/release/jaco models                                  # what is known and on disk
-./target/release/jaco listen                                  # speak, press Enter, read the text
-./target/release/jaco listen -m cohere-2b -l fr -p cuda       # another model, on the GPU
-./target/release/jaco transcribe ~/models/stt/fleurs/sub/fleurs-0*.wav   # files; a .txt beside gives a WER
+./target/release/jaco listen                                  # Parakeet int8 on the CPU: speak, press Enter
+./target/release/jaco listen -m parakeet-v3-fp32 -p cuda      # the default model, on the GPU
+./target/release/jaco transcribe --vad recording.wav          # a file, cut at the pauses like the daemon
 ```
 
-`-p cuda` stops with an error if the GPU is not really used. `--debug` shows ONNX Runtime's own logs.
+A `.txt` next to a WAV (what was said) gives the WER. `-p cuda` stops with an error if the GPU is
+not really used; `--debug` shows ONNX Runtime's own logs. Measuring models: `scripts/bench.sh`
+(needs the FLEURS test clips, see `docs/measurements.md`).
 
 ## Dictate into any app (Linux, GNOME)
 
 ```sh
-./target/release/jaco daemon                  # keep it running; same -m/-p/-l options as above
+./target/release/jaco daemon                  # keep it running; settings in ~/.config/jaco/config.toml
 ./scripts/gnome-shortcut.sh install           # once: Super+Alt+Space toggles dictation
 ./scripts/gnome-shortcut.sh uninstall         # to remove it
 ```
 
+The settings file is written with the defaults at the first start: Parakeet v3 at full precision
+on the GPU (`./scripts/fetch-models.sh parakeet-v3-fp32` downloads it), language detected on each
+sentence. Edit it and restart the daemon to change model; `-m`, `-p`, `-l` override it for one run.
+Without an NVIDIA GPU: `provider = "cpu"` and `model = "parakeet-v3"` (the phone's int8 model).
+
 Focus a text field, press `Super+Alt+Space`, speak, press it again: the text appears in the field.
+Dictations of any length work: sentences are cut at your pauses and transcribed while you speak.
+`--save-audio` keeps each dictation's audio in `~/.local/share/jaco/recordings`, to compare models
+on your own voice with `./scripts/compare.sh`.
 The daemon's terminal logs each step and its timings (never the text itself). It plays a short
 rising tone at the start, a falling one at the stop, a low one on error (`--no-sounds` to silence).
 
@@ -89,11 +109,18 @@ Copyright 2026 Pierre Bouriat. The code of this repository is under the [Apache 
 change and redistribute it freely, keeping the licence and the [NOTICE](NOTICE) file. It also grants the patent
 rights needed to use the code.
 
-No third-party files are committed here. Dependencies fetched at build time keep their own licences:
+Third-party files committed here keep their own licences (texts in `third_party/licenses/`):
+
+| Files | Origin | Licence |
+|---|---|---|
+| `assets/vad/silero_vad.onnx` | Silero VAD, Silero Team (the phone app's file) | MIT (`Silero-VAD-MIT.txt`) |
+
+Dependencies fetched at build time keep their own licences:
 sherpa-onnx (Apache 2.0), ONNX Runtime inside it (MIT), and Rust crates under MIT, Apache 2.0 or ISC
-(cpal, zbus, clap, anyhow, ctrlc, libloading). `scripts/fetch-gpu-libs.sh` downloads NVIDIA's CUDA and
+(cpal, zbus, clap, anyhow, ctrlc, libloading, serde, toml). `scripts/fetch-gpu-libs.sh` downloads NVIDIA's CUDA and
 cuDNN libraries to your own machine; they are under NVIDIA's licence terms and are not redistributed
-here. Models are not in this repository; each keeps its own licence (CC-BY-4.0, MIT or Apache 2.0).
+here. Models are not in this repository; each keeps its own licence (the default, NVIDIA Parakeet v3:
+CC-BY-4.0). The FLEURS test clips (Google, CC-BY-4.0) are downloaded, not committed.
 
 The design notes of Canonical's Myna (AGPL-3.0) informed the IBus integration; no Myna code is used
 (see `docs/desktop-integration.md`).

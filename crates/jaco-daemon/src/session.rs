@@ -1,0 +1,180 @@
+//! One dictation: records, cuts the speech into sentences at the pauses, and transcribes each
+//! sentence while the next one is spoken. At the stop only the last sentence is left to do, however
+//! long the dictation. Platform-neutral.
+
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use anyhow::{Result, anyhow};
+use jaco_core::SAMPLE_RATE;
+use jaco_core::audio::Recorder;
+use jaco_core::engine::Transcriber;
+use jaco_core::segmenter::Segmenter;
+
+/// How often new microphone audio goes to the sentence cutter.
+const POLL: Duration = Duration::from_millis(100);
+
+/// The model, shared between the loading thread and the sessions.
+#[derive(Default)]
+pub struct ModelSlot {
+    state: Mutex<Slot>,
+    ready: Condvar,
+}
+
+#[derive(Default)]
+enum Slot {
+    #[default]
+    Loading,
+    Ready(Arc<Transcriber>),
+    Failed(String),
+}
+
+impl ModelSlot {
+    pub fn set(&self, result: Result<Transcriber, String>) {
+        *self.state.lock().unwrap() = match result {
+            Ok(t) => Slot::Ready(Arc::new(t)),
+            Err(e) => Slot::Failed(e),
+        };
+        self.ready.notify_all();
+    }
+
+    pub fn is_ready(&self) -> bool {
+        matches!(*self.state.lock().unwrap(), Slot::Ready(_))
+    }
+
+    fn try_get(&self) -> Option<Arc<Transcriber>> {
+        match &*self.state.lock().unwrap() {
+            Slot::Ready(t) => Some(t.clone()),
+            _ => None,
+        }
+    }
+
+    fn wait(&self) -> Result<Arc<Transcriber>> {
+        let mut s = self.state.lock().unwrap();
+        loop {
+            match &*s {
+                Slot::Ready(t) => return Ok(t.clone()),
+                Slot::Failed(e) => return Err(anyhow!("the model did not load: {e}")),
+                Slot::Loading => s = self.ready.wait(s).unwrap(),
+            }
+        }
+    }
+}
+
+/// What a finished dictation gives.
+pub struct Outcome {
+    /// The sentences joined with spaces; empty if no speech was heard.
+    pub text: String,
+    pub sentences: usize,
+    /// Speech sent to the model (pauses excluded).
+    pub speech: Duration,
+    /// Time spent transcribing, in total, and after the stop (what the user waits for).
+    pub transcribing: Duration,
+    pub after_stop: Duration,
+}
+
+pub struct Session {
+    stop: Arc<AtomicBool>,
+    thread: JoinHandle<Result<Outcome>>,
+    pub device_name: String,
+}
+
+impl Session {
+    /// `save_to`: a folder where the whole recording is saved as a WAV once the dictation ends.
+    pub fn start(model: Arc<ModelSlot>, save_to: Option<PathBuf>) -> Result<Self> {
+        let recorder = Recorder::start()?;
+        let segmenter = Segmenter::new()?;
+        let device_name = recorder.device_name.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = stop.clone();
+        let thread = std::thread::Builder::new()
+            .name("jaco-session".into())
+            .spawn(move || run(recorder, segmenter, &model, &flag, save_to))?;
+        Ok(Self { stop, thread, device_name })
+    }
+
+    /// Stops recording, waits for the last sentences, and returns the whole text.
+    pub fn finish(self) -> Result<Outcome> {
+        self.stop.store(true, Ordering::Release);
+        self.thread.join().map_err(|_| anyhow!("the dictation thread crashed"))?
+    }
+}
+
+fn run(
+    mut recorder: Recorder,
+    mut segmenter: Segmenter,
+    model: &ModelSlot,
+    stop: &AtomicBool,
+    save_to: Option<PathBuf>,
+) -> Result<Outcome> {
+    let mut pending: VecDeque<Vec<f32>> = VecDeque::new();
+    // The whole recording, kept only when it is to be saved.
+    let mut all: Vec<f32> = Vec::new();
+    let mut feed = |audio: Vec<f32>, segmenter: &mut Segmenter| {
+        if save_to.is_some() {
+            all.extend_from_slice(&audio);
+        }
+        segmenter.push(&audio)
+    };
+    let mut texts = Vec::new();
+    let mut out = Outcome {
+        text: String::new(),
+        sentences: 0,
+        speech: Duration::ZERO,
+        transcribing: Duration::ZERO,
+        after_stop: Duration::ZERO,
+    };
+    let mut transcribe = |t: &Transcriber, samples: &[f32], out: &mut Outcome| {
+        let started = Instant::now();
+        let text = t.transcribe(samples);
+        out.transcribing += started.elapsed();
+        out.speech += Duration::from_secs_f64(samples.len() as f64 / SAMPLE_RATE as f64);
+        out.sentences += 1;
+        if !text.is_empty() {
+            texts.push(text);
+        }
+    };
+
+    // While recording: cut sentences as they end, transcribe them as soon as the model is there.
+    while !stop.load(Ordering::Acquire) {
+        pending.extend(feed(recorder.take(), &mut segmenter));
+        if let Some(t) = model.try_get() {
+            while let Some(s) = pending.pop_front() {
+                transcribe(&t, &s, &mut out);
+            }
+        }
+        std::thread::sleep(POLL);
+    }
+
+    // Stopped: the end of the audio, the last sentence (cut short by the stop), and anything left.
+    let stopped = Instant::now();
+    pending.extend(feed(recorder.stop(), &mut segmenter));
+    pending.extend(segmenter.finish());
+    let t = model.wait()?;
+    for s in pending {
+        transcribe(&t, &s, &mut out);
+    }
+    out.after_stop = stopped.elapsed();
+    out.text = texts.join(" ");
+    if let Some(dir) = save_to {
+        save(&dir, &all);
+    }
+    Ok(out)
+}
+
+/// Saves a recording as `dictation-<unix time>.wav`; a failure is only logged.
+fn save(dir: &std::path::Path, samples: &[f32]) {
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let file = dir.join(format!("dictation-{secs}.wav"));
+    let written = std::fs::create_dir_all(dir).is_ok()
+        && sherpa_onnx::write(&file.to_string_lossy(), samples, SAMPLE_RATE as i32);
+    if written {
+        eprintln!("[jaco] saved the recording to {}", file.display());
+    } else {
+        eprintln!("[jaco] could not save the recording to {}", file.display());
+    }
+}

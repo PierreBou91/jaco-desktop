@@ -49,3 +49,20 @@ describe. Upgrade when there is a reason.
 
 `crates/jaco-daemon` is a library; the `jaco` binary runs it. One binary, one set of model options,
 one place where the GPU libraries are found.
+
+## 2026-11-28: long dictations are cut into sentences at the pauses, and transcribed while you speak
+
+A dictation of any length: each sentence (ended by a 1 s pause, cut at the quietest point past 15 s)
+is transcribed in the background during the dictation, so at the stop only the last one is left;
+the sentences are typed as one insertion. Silero VAD only chooses where to cut: no audio is dropped,
+except a recording where it hears no speech at all (models invent text from silence). Measured in
+`docs/measurements.md`. Also the base for live text later.
+
+## 2026-11-28: default model Parakeet v3 fp32 on the GPU; a settings file
+
+Pierre chose Parakeet v3 at full precision after hearing it against Whisper large-v3 on his own
+voice (63 s, French and English: Whisper 1.9 % WER, Parakeet 3.2 %, a 2-word gap; Parakeet 7 times
+faster, with better punctuation and capitals, and the base for live text). It is the phone's model
+(the phone runs its int8 export). The other candidates were deleted from this computer; Parakeet int8
+(the phone's file, the CPU fallback) and the test clips stay. Settings live in
+`~/.config/jaco/config.toml`, written with these defaults at the first start.

@@ -1,6 +1,8 @@
 # Jaco desktop, phase 1 plan: prove dictation on Linux
 
-Status: approved on 2026-11-28 with the recommended answers to Q1 to Q4. Steps 1 and 2 done.
+Status: approved on 2026-11-28 with the recommended answers to Q1 to Q4. Steps 1 to 4 done the same
+day (step 3 detailed in `plan-step3.md`; step 4 adapted to Pierre's answers: no recordings of his,
+one language per dictation, the most accurate model that fits, any dictation length, see `decisions.md`).
 
 ## Shape of the code
 

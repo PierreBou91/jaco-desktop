@@ -5,18 +5,18 @@
 //! focused field: IBus). The loop below names neither.
 
 pub mod control;
+pub mod session;
 pub mod sink;
 
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use jaco_core::SAMPLE_RATE;
-use jaco_core::audio::Recorder;
 use jaco_core::cues::{Cue, Player};
 use jaco_core::engine::Transcriber;
 
 use control::{ControlService, Event};
+use session::{ModelSlot, Session};
 use sink::TextSink;
 
 /// A toggle arriving this soon after the previous one is ignored. GNOME repeats a held shortcut's
@@ -24,15 +24,14 @@ use sink::TextSink;
 /// Cost: a stop pressed less than 0.8 s after the start is ignored too.
 const REPEAT_GAP: Duration = Duration::from_millis(800);
 
-/// Shorter recordings are dropped as accidental.
-const MIN_AUDIO: Duration = Duration::from_millis(300);
-
 /// How long the "error" state shows before going back to "idle".
 const ERROR_SHOWN: Duration = Duration::from_secs(5);
 
 pub struct Options {
     /// Start, stop and error sounds.
     pub sounds: bool,
+    /// Save every dictation's audio as a WAV in this folder (to compare models on real speech).
+    pub save_audio: Option<std::path::PathBuf>,
 }
 
 /// Runs the daemon. `load` builds the model; it runs in the background while the daemon already
@@ -50,8 +49,13 @@ where
     let loaded = tx.clone();
     let control = ControlService::start(tx)?;
     control.set_state("loading", "");
+    let model = Arc::new(ModelSlot::default());
+    let slot = model.clone();
     std::thread::Builder::new().name("jaco-load".into()).spawn(move || {
-        let _ = loaded.send(Event::Loaded(Box::new(load())));
+        let result = load().map_err(|e| format!("{e:#}"));
+        let report = result.as_ref().map(describe).map_err(String::clone);
+        slot.set(result);
+        let _ = loaded.send(Event::Loaded(report));
     })?;
     let cues = options.sounds.then(Player::new);
     let cue = |c: Cue| {
@@ -60,16 +64,17 @@ where
         }
     };
     log(&format!(
-        "listening on D-Bus {} (sounds {}), loading the model",
+        "listening on D-Bus {} (sounds {}{}), loading the model",
         control::NAME,
-        if options.sounds { "on" } else { "off" }
+        if options.sounds { "on" } else { "off" },
+        match &options.save_audio {
+            Some(d) => format!(", saving recordings in {}", d.display()),
+            None => String::new(),
+        }
     ));
 
-    let mut transcriber: Option<Transcriber> = None;
     let mut last_toggle: Option<Instant> = None;
-    let mut recording: Option<Recorder> = None;
-    // A finished recording waiting for the model: (samples, when stop was pressed).
-    let mut waiting: Option<(Vec<f32>, Instant)> = None;
+    let mut session: Option<Session> = None;
     // While Some, the state is "error" until that moment.
     let mut error_until: Option<Instant> = None;
 
@@ -79,8 +84,7 @@ where
         control.set_state("error", &message);
         *error_until = Some(Instant::now() + ERROR_SHOWN);
     };
-    // The state to show when nothing is going on.
-    let rest = |transcriber: &Option<Transcriber>| if transcriber.is_some() { "idle" } else { "loading" };
+    let rest = || if model.is_ready() { "idle" } else { "loading" };
 
     loop {
         let event = match error_until {
@@ -88,7 +92,9 @@ where
                 Ok(e) => e,
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     error_until = None;
-                    control.set_state(rest(&transcriber), "");
+                    if session.is_none() {
+                        control.set_state(rest(), "");
+                    }
                     continue;
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -101,25 +107,15 @@ where
         let at = match event {
             Event::Toggle(at) => at,
             Event::Quit => break,
-            Event::Loaded(result) => {
-                let t = (*result)?; // a model that does not load ends the daemon, with its error
-                log(&format!(
-                    "ready: {} on {}, loaded in {:.1} s",
-                    t.spec.name,
-                    t.options.provider.as_str(),
-                    t.load_time.as_secs_f64()
-                ));
-                if let Some((samples, pressed)) = waiting.take() {
-                    match deliver(&samples, pressed, &t, &mut sink) {
-                        Ok(()) => control.set_state("idle", ""),
-                        Err(message) => fail(message, &mut error_until),
-                    }
-                } else if recording.is_none() && error_until.is_none() {
+            Event::Loaded(Ok(what)) => {
+                log(&format!("ready: {what}"));
+                if session.is_none() && error_until.is_none() {
                     control.set_state("idle", "");
                 }
-                transcriber = Some(t);
                 continue;
             }
+            // A model that does not load ends the daemon, with its error.
+            Event::Loaded(Err(e)) => return Err(anyhow::anyhow!("the model did not load: {e}")),
             Event::TypeText(text) => {
                 // A test hook: delivered and reported like a dictation's text.
                 match sink.deliver(&text) {
@@ -131,42 +127,29 @@ where
         };
         let repeat = last_toggle.is_some_and(|l| at.duration_since(l) < REPEAT_GAP);
         last_toggle = Some(at);
-        if repeat || waiting.is_some() {
-            continue; // a held key's repeat, or a dictation still waiting for the model
+        if repeat {
+            continue;
         }
 
-        match recording.take() {
+        match session.take() {
             None => {
                 error_until = None;
                 cue(Cue::Start);
-                match Recorder::start() {
-                    Ok(r) => {
-                        log(&format!("recording from {:?}", r.device_name));
-                        recording = Some(r);
+                match Session::start(model.clone(), options.save_audio.clone()) {
+                    Ok(s) => {
+                        log(&format!("recording from {:?}", s.device_name));
+                        session = Some(s);
                         control.set_state("recording", "");
                     }
                     Err(e) => fail(format!("cannot record: {e:#}"), &mut error_until),
                 }
             }
-            Some(r) => {
+            Some(s) => {
                 cue(Cue::Stop);
                 control.set_state("transcribing", "");
-                let samples = match r.stop() {
-                    Ok(s) => s,
-                    Err(e) => {
-                        fail(format!("recording failed: {e:#}"), &mut error_until);
-                        continue;
-                    }
-                };
-                match &transcriber {
-                    Some(t) => match deliver(&samples, at, t, &mut sink) {
-                        Ok(()) => control.set_state("idle", ""),
-                        Err(message) => fail(message, &mut error_until),
-                    },
-                    None => {
-                        log("stopped before the model is ready: typing once it is loaded");
-                        waiting = Some((samples, at));
-                    }
+                match finish(s, at, &mut sink) {
+                    Ok(()) => control.set_state(rest(), ""),
+                    Err(message) => fail(message, &mut error_until),
                 }
             }
         }
@@ -177,27 +160,27 @@ where
     Ok(())
 }
 
-/// Transcribes a recording and delivers the text. `Err` carries a message for the user when no
-/// text was typed for a reason they should know about. No speech is not an error.
-fn deliver(samples: &[f32], pressed: Instant, t: &Transcriber, sink: &mut dyn TextSink) -> Result<(), String> {
-    let audio = Duration::from_secs_f64(samples.len() as f64 / SAMPLE_RATE as f64);
-    if audio < MIN_AUDIO {
-        log(&format!("ignored: only {} ms of audio", audio.as_millis()));
+fn describe(t: &Transcriber) -> String {
+    format!("{} on {}, loaded in {:.1} s", t.spec.name, t.options.provider.as_str(), t.load_time.as_secs_f64())
+}
+
+/// Ends a dictation and delivers its text. `Err` carries a message for the user when no text was
+/// typed for a reason they should know about. No speech is not an error.
+fn finish(s: Session, pressed: Instant, sink: &mut dyn TextSink) -> Result<(), String> {
+    let o = s.finish().map_err(|e| format!("{e:#}"))?;
+    if o.text.is_empty() {
+        log(&format!("no speech ({} sentences heard)", o.sentences));
         return Ok(());
     }
-    let started = Instant::now();
-    let text = t.transcribe(samples);
-    let transcribed = started.elapsed();
-    if text.is_empty() {
-        log(&format!("no speech in {:.1} s of audio", audio.as_secs_f64()));
-        return Ok(());
-    }
-    let target = sink.deliver(&text).map_err(|e| format!("not typed: {e:#}"))?;
+    let target = sink.deliver(&o.text).map_err(|e| format!("not typed: {e:#}"))?;
     log(&format!(
-        "typed {} chars into {target:?}: {:.1} s audio, transcribed in {} ms, stop to text {} ms",
-        text.chars().count(),
-        audio.as_secs_f64(),
-        transcribed.as_millis(),
+        "typed {} chars into {target:?}: {} sentences, {:.1} s of speech, transcribed in {} ms \
+         ({} ms after the stop), stop to text {} ms",
+        o.text.chars().count(),
+        o.sentences,
+        o.speech.as_secs_f64(),
+        o.transcribing.as_millis(),
+        o.after_stop.as_millis(),
         pressed.elapsed().as_millis()
     ));
     Ok(())

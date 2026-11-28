@@ -41,7 +41,14 @@ pub struct ModelSpec {
 }
 
 const INT8: &str = ".int8.onnx";
+const FP16: &str = ".fp16.onnx";
 const FP32: &str = ".onnx";
+
+/// The 25 European languages of NVIDIA's Parakeet v3 and Canary 1B v2.
+const EU25: &[&str] = &[
+    "bg", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de", "el", "hu", "it", "lv", "lt", "mt",
+    "pl", "pt", "ro", "sk", "sl", "es", "sv", "ru", "uk",
+];
 
 pub const CATALOG: &[ModelSpec] = &[
     ModelSpec {
@@ -118,6 +125,34 @@ pub const CATALOG: &[ModelSpec] = &[
         languages: Languages::ChooseOrAuto,
         feature_dim: 80,
         weights: FP32,
+    },
+    // Heavier, full or half precision: for the GPU (scripts/fetch-models.sh).
+    ModelSpec {
+        id: "parakeet-v3-fp32",
+        name: "Parakeet TDT 0.6B v3 (fp32)",
+        dir: "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3",
+        kind: Kind::NemoTransducer,
+        languages: Languages::Auto,
+        feature_dim: 80,
+        weights: FP32,
+    },
+    ModelSpec {
+        id: "whisper-large-v3",
+        name: "Whisper large-v3 (fp32)",
+        dir: "sherpa-onnx-whisper-large-v3",
+        kind: Kind::Whisper,
+        languages: Languages::ChooseOrAuto,
+        feature_dim: 80,
+        weights: FP32,
+    },
+    ModelSpec {
+        id: "canary-1b-v2",
+        name: "Canary 1B v2 (fp16)",
+        dir: "sherpa-onnx-nemo-canary-1b-v2-fp16",
+        kind: Kind::Canary,
+        languages: Languages::Choose(EU25),
+        feature_dim: 128,
+        weights: FP16,
     },
 ];
 

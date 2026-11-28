@@ -40,3 +40,77 @@ What this says:
 How the GPU was proven to run: `jaco` refuses to continue when ONNX Runtime did not really open its
 CUDA provider (see `crates/jaco-core/src/gpu.rs`), `nvidia-smi` lists the `jaco` process with GPU
 memory, and full-precision speed rises tenfold.
+
+## 2026-11-28: long dictations, cutting sentences at the pauses
+
+Feeding a whole long recording to a model fails: Parakeet int8 on 3.5 min of French in one go,
+51.7 % WER (it drops half the words); Whisper reads 30 s at most. So the daemon cuts the recording
+into sentences at the pauses (Silero VAD) and transcribes each while the next is spoken
+(`crates/jaco-core/src/segmenter.rs`). Test files: 20 FLEURS clips joined with 0.8 s pauses,
+`~/models/stt/fleurs/long-fr.wav` (213 s) and `~/models/stt/fleurs-en/long-en.wav` (206 s), next to
+the clips one by one. Parakeet int8, CPU:
+
+| Cutting | 20 fr clips | fr 3.5 min |
+|---|---|---|
+| none (each clip whole) | 7.7 % | 51.7 % |
+| pauses of 0.6 s, keep only what Silero calls speech | 10.8 % | 16.1 % |
+| same, 0.3 s margins | 9.6 % | 13.6 % |
+| pauses of 1 s, all audio kept, pieces cut at the quietest point, at most 25 s | 8.1 % | 11.0 % |
+| same, at most 15 s (chosen) | 8.1 % | **7.3 %** |
+| same, at most 10 s | 9.4 % | 10.6 % |
+
+Lessons: Silero misses quiet or noisy speech (whole sentences were dropped), so the pauses only choose
+where to cut and no audio is thrown away; 0.6 s pauses cut mid-sentence; Parakeet int8 loses words
+in pieces over about 20 s. With the chosen settings, English: 6.6 % on 3.5 min against 7.1 % clip by
+clip. Differences under about 1.5 points are noise at this size (500 to 700 words per set; a number
+written in words or digits alone moves 2 words).
+
+## 2026-11-28: heavier models on the GPU
+
+RTX 4090, `scripts/bench.sh cuda`, every model with the same cutting as the daemon. The test sets:
+French, the phone benchmark's 30 clips (`~/models/stt/fleurs/sub`); English, the first 30 distinct
+sentences of FLEURS `en_us` dev (`~/models/stt/fleurs-en/sub`, from Hugging Face `google/fleurs` at
+commit 70bb2e84b976b7e960aa89f1c648e09c59f894dd). FLEURS dev:
+30 French clips (731 words), 30 English clips (598 words), and the two 3.5-minute files. Language set
+per test set, except Parakeet (detects it). WER, then speed as RTF (processing time / audio length).
+
+| Model | fr clips | en clips | fr 3.5 min | en 3.5 min | Mean WER | RTF | Load |
+|---|---|---|---|---|---|---|---|
+| Parakeet v3 int8 (today's) | 7.5 % | 7.0 % | 7.5 % | 6.6 % | 7.2 % | 0.031 | 2 s |
+| **Parakeet v3 fp32** | 4.9 % | 5.9 % | 5.9 % | 6.6 % | 5.8 % | **0.011** | 1 s |
+| **Canary 1B v2 fp16** | 6.0 % | 3.7 % | 5.3 % | 5.0 % | 5.0 % | 0.031 | 5 s |
+| Cohere Transcribe 2B int8 | 7.3 % | 5.5 % | 4.3 % | 6.6 % | 5.9 % | 0.062 | 5 s |
+| **Whisper large-v3 fp32** | 5.7 % | 4.2 % | 4.5 % | 4.7 % | **4.8 %** | 0.067 | 4 s |
+| Whisper large-v3 turbo int8 | 7.3 % | 5.5 % | 7.7 % | 6.4 % | 6.7 % | 0.080 | 2 s |
+
+Whisper large-v3 detecting the language itself (`-l auto`): the same 5.7 % and 4.2 % on the clips,
+RTF 0.07 to 0.08.
+
+What this says:
+- Every model is far faster than speech: the slowest, RTF 0.08, needs 1.2 s for a 15 s sentence. With
+  sentences transcribed during the dictation, the wait after the stop is that of the last sentence.
+- Most accurate: Whisper large-v3 and Canary 1B v2, within noise of each other; Canary is twice as fast
+  but must be told the language. Parakeet fp32 is close behind, detects the language, and is 6 times
+  faster than Whisper: the one that leaves room for live text.
+- Full precision is what the GPU wants: Parakeet fp32 is both more accurate and 3 times faster than
+  int8 on the same card.
+- Canary 1B v2 is a community export (Hugging Face `Sarphix/canary-1b-v2-sherpa-onnx-int8`, pinned
+  commit): it loads and scores well, but its export was not checked against NVIDIA's model.
+- Not measured: GPU memory per model, Qwen3-ASR 1.7B, CPU speed of the heavy models.
+
+## 2026-11-28: Pierre's own voice
+
+Pierre read a 150-word text, English then French (63 s), into the daemon with `--save-audio`; the
+recording was then replayed through each model with `scripts/compare.sh` (GPU, cut at the pauses).
+
+| Model | WER | Time for 63 s | Notes |
+|---|---|---|---|
+| Whisper large-v3 fp32 | 1.9 % | 4.4 s | no punctuation or capitals in the first French sentences; "20/26" |
+| Parakeet v3 fp32 | 3.2 % | 0.6 s | clean punctuation in both languages; numbers in words |
+| Whisper large-v3 turbo int8 | 3.2 % | 4.7 s | "2026", "15%", "20h"; "hunging face" |
+| Parakeet v3 int8 | 5.8 % | 2.0 s | "Hugg" for "Hugging Face" |
+| Canary 1B v2 fp16, told French | 47.7 % | 2.0 s | translated the English half into French; French half flawless |
+| Cohere 2B int8, told French | 27.1 % | 3.9 s | mixed the languages up |
+
+Live, Whisper large-v3 dropped one word ("dis") that the replay of the same audio kept: live and
+replay should cut the same way; to investigate.

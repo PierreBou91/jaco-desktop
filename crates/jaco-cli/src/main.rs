@@ -32,14 +32,31 @@ enum Command {
         #[command(flatten)]
         engine: EngineArgs,
     },
-    /// Run the dictation daemon: keep the model loaded and type into the focused field on each
-    /// D-Bus Toggle (bound to a keyboard shortcut).
+    /// Run the dictation daemon with the settings of ~/.config/jaco/config.toml (written with the
+    /// defaults if missing); the options below override them for this run.
     Daemon {
-        #[command(flatten)]
-        engine: EngineArgs,
+        #[arg(short, long)]
+        model: Option<String>,
+        #[arg(short, long, value_enum)]
+        provider: Option<ProviderArg>,
+        #[arg(short, long)]
+        lang: Option<String>,
+        #[arg(short, long)]
+        threads: Option<i32>,
+        /// Another settings file.
+        #[arg(long)]
+        config: Option<PathBuf>,
+        #[arg(long)]
+        debug: bool,
+        #[arg(long, default_value_os_t = jaco_core::default_models_dir())]
+        models_dir: PathBuf,
         /// No start, stop and error sounds.
         #[arg(long)]
         no_sounds: bool,
+        /// Save each dictation's audio as a WAV, in ~/.local/share/jaco/recordings (stays on this
+        /// computer; to replay it through other models with `jaco transcribe --vad`).
+        #[arg(long)]
+        save_audio: bool,
     },
 }
 
@@ -59,6 +76,9 @@ struct EngineArgs {
     /// Show sherpa-onnx and ONNX Runtime logs.
     #[arg(long)]
     debug: bool,
+    /// Cut the audio into sentences at the pauses first (Silero VAD), as the daemon does.
+    #[arg(long)]
+    vad: bool,
     /// Folder holding the model packages.
     #[arg(long, default_value_os_t = jaco_core::default_models_dir())]
     models_dir: PathBuf,
@@ -82,8 +102,25 @@ fn main() -> Result<()> {
         }
         Command::Transcribe { engine, files } => transcribe(engine, files),
         Command::Listen { engine } => listen(engine),
-        Command::Daemon { engine, no_sounds } => {
-            jaco_daemon::run(move || load(&engine), jaco_daemon::Options { sounds: !no_sounds })
+        Command::Daemon { model, provider, lang, threads, config, debug, models_dir, no_sounds, save_audio } => {
+            let path = config.unwrap_or_else(jaco_core::config::default_path);
+            let c = jaco_core::config::Config::load_or_create(&path)?;
+            eprintln!("[jaco] settings from {}", path.display());
+            let engine = EngineArgs {
+                model: model.unwrap_or(c.model),
+                provider: provider.unwrap_or(if c.provider == "cpu" { ProviderArg::Cpu } else { ProviderArg::Cuda }),
+                threads: threads.unwrap_or(c.threads),
+                lang: lang.unwrap_or(c.language),
+                debug,
+                vad: false,
+                models_dir,
+            };
+            let no_sounds = no_sounds || !c.sounds;
+            let save_audio = save_audio.then(|| {
+                let home = std::env::var_os("HOME").unwrap_or_default();
+                PathBuf::from(home).join(".local/share/jaco/recordings")
+            });
+            jaco_daemon::run(move || load(&engine), jaco_daemon::Options { sounds: !no_sounds, save_audio })
         }
     }
 }
@@ -114,7 +151,7 @@ fn transcribe(a: EngineArgs, files: Vec<PathBuf>) -> Result<()> {
         let samples = audio::read_wav(f)?;
         let secs = samples.len() as f64 / SAMPLE_RATE as f64;
         let start = Instant::now();
-        let text = t.transcribe(&samples);
+        let text = run_model(&t, &samples, a.vad)?;
         let took = start.elapsed().as_secs_f64();
         audio_s += secs;
         work_s += took;
@@ -145,15 +182,25 @@ fn listen(a: EngineArgs) -> Result<()> {
     eprintln!("recording from {:?}: speak, then press Enter", rec.device_name);
     let mut line = String::new();
     std::io::stdin().lock().read_line(&mut line)?;
-    let samples = rec.stop()?;
+    let samples = rec.stop();
     let secs = samples.len() as f64 / SAMPLE_RATE as f64;
     if secs < 0.1 {
         anyhow::bail!("nothing was recorded ({secs:.2} s of audio)");
     }
     let start = Instant::now();
-    let text = t.transcribe(&samples);
+    let text = run_model(&t, &samples, a.vad)?;
     let took = start.elapsed().as_secs_f64();
     eprintln!("{secs:.1} s audio, transcribed in {took:.3} s (RTF {:.3})", took / secs);
     println!("{text}");
     Ok(())
+}
+
+/// The whole audio in one go, or sentence by sentence (the time includes the cutting).
+fn run_model(t: &Transcriber, samples: &[f32], vad: bool) -> Result<String> {
+    if !vad {
+        return Ok(t.transcribe(samples));
+    }
+    let sentences = jaco_core::segmenter::Segmenter::split(samples)?;
+    let texts: Vec<String> = sentences.iter().map(|s| t.transcribe(s)).filter(|t| !t.is_empty()).collect();
+    Ok(texts.join(" "))
 }

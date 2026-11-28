@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 anyhow.workspace = true
 jaco-core = { path = "../jaco-core" }
+sherpa-onnx.workspace = true
 # zbus 6 dropped the blocking API this code uses; 5.x is maintained.
 zbus = "5.19"
 ctrlc = { version = "3", features = ["termination"] }

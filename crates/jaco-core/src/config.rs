@@ -1,0 +1,98 @@
+//! The daemon's settings file, `~/.config/jaco/config.toml` (or `$XDG_CONFIG_HOME/jaco/config.toml`).
+//! Written with the defaults the first time it is missing, so there is something to edit.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+use serde::Deserialize;
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    /// A model id from `jaco models`.
+    pub model: String,
+    /// "cuda" (NVIDIA GPU) or "cpu".
+    pub provider: String,
+    /// "auto", or a language code for models that need one (Canary, Cohere).
+    pub language: String,
+    /// CPU threads (also used for the parts a GPU model runs on the CPU).
+    pub threads: i32,
+    /// Start, stop and error sounds.
+    pub sounds: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            model: "parakeet-v3-fp32".into(),
+            provider: "cuda".into(),
+            language: "auto".into(),
+            threads: 8,
+            sounds: true,
+        }
+    }
+}
+
+const TEMPLATE: &str = r#"# Jaco settings. Restart the daemon (jaco daemon) after a change.
+
+# Which model types your dictation. `jaco models` lists them and says which are on disk.
+# Chosen on 2026-11-28 after measuring (docs/measurements.md): Parakeet v3 at full precision.
+model = "parakeet-v3-fp32"
+
+# Where it runs: "cuda" (NVIDIA GPU) or "cpu". On a computer without an NVIDIA GPU, use "cpu"
+# with model = "parakeet-v3" (the smaller int8 version, as on the phone).
+provider = "cuda"
+
+# "auto" lets the model detect French or English on each sentence. Canary and Cohere need a code
+# instead ("fr", "en", ...).
+language = "auto"
+
+# CPU threads.
+threads = 8
+
+# Short sounds when dictation starts, stops, or fails.
+sounds = true
+"#;
+
+pub fn default_path() -> PathBuf {
+    let base = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| {
+        PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config")
+    });
+    base.join("jaco/config.toml")
+}
+
+impl Config {
+    /// Reads the file; writes the commented default one first if it does not exist.
+    pub fn load_or_create(path: &Path) -> Result<Self> {
+        if !path.exists() {
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            std::fs::write(path, TEMPLATE).with_context(|| format!("cannot write {}", path.display()))?;
+            eprintln!("[jaco] wrote the default settings to {}", path.display());
+        }
+        let text = std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
+        let config: Config = toml::from_str(&text).with_context(|| format!("in {}", path.display()))?;
+        if config.provider != "cuda" && config.provider != "cpu" {
+            bail!("in {}: provider must be \"cuda\" or \"cpu\", not {:?}", path.display(), config.provider);
+        }
+        Ok(config)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_template_reads_as_the_defaults() {
+        let c: Config = toml::from_str(TEMPLATE).unwrap();
+        let d = Config::default();
+        assert_eq!((c.model, c.provider, c.language, c.threads, c.sounds), (d.model, d.provider, d.language, d.threads, d.sounds));
+    }
+
+    #[test]
+    fn a_typo_is_an_error() {
+        assert!(toml::from_str::<Config>("modle = \"x\"").is_err());
+    }
+}

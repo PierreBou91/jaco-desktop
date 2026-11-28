@@ -19,7 +19,8 @@ pub const PATH: &str = "/dev/pbou/Jaco";
 /// What reaches the controller: requests from D-Bus (stamped when they arrived), and the model
 /// once its background load ends.
 pub enum Event {
-    Loaded(Box<anyhow::Result<jaco_core::engine::Transcriber>>),
+    /// The model finished loading: what loaded, or why it failed.
+    Loaded(Result<String, String>),
     Toggle(Instant),
     TypeText(String),
     /// Ctrl+C or SIGTERM: leave cleanly.

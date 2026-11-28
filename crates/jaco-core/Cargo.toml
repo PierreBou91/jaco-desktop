@@ -8,5 +8,7 @@ license.workspace = true
 anyhow.workspace = true
 cpal.workspace = true
 libloading = "0.8"
+serde = { version = "1", features = ["derive"] }
+toml = "0.9"
 sherpa-onnx.workspace = true
 
