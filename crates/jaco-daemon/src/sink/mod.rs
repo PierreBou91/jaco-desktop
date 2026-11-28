@@ -26,8 +26,23 @@ impl std::fmt::Display for Refused {
 
 impl std::error::Error for Refused {}
 
+/// One dictation's hold on the focused field.
+pub trait LiveText: Send + Sync {
+    /// Shows `text` as provisional text (underlined, replaced by the next call); "" clears it.
+    fn show(&self, text: &str);
+    /// Clears the provisional text and types `text` as one insertion; returns where it went
+    /// (for logs), or an error, possibly a [`Refused`]. The field is then let go.
+    fn finish(&self, text: &str) -> anyhow::Result<String>;
+    /// Clears the provisional text and lets the field go, typing nothing.
+    fn cancel(&self);
+}
+
 pub trait TextSink {
+    /// Takes hold of the focused field for a dictation (refused for password fields).
+    fn begin(&mut self) -> anyhow::Result<std::sync::Arc<dyn LiveText>>;
+
     /// Puts `text` into the field focused right now, as one insertion.
-    /// Returns a short name for where it went (for logs), or an error, possibly a [`Refused`].
-    fn deliver(&mut self, text: &str) -> anyhow::Result<String>;
+    fn deliver(&mut self, text: &str) -> anyhow::Result<String> {
+        self.begin()?.finish(text)
+    }
 }

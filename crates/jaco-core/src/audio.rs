@@ -71,7 +71,12 @@ impl Recorder {
         let (ready_tx, ready_rx) = mpsc::channel::<Result<(u32, String)>>();
         let (stop_tx, stop_rx) = mpsc::channel::<()>();
         let sink = samples.clone();
+        // Test hook: `JACO_TEST_MIC=file.wav` plays that file in real time instead of the microphone.
+        let test_file = std::env::var_os("JACO_TEST_MIC").map(std::path::PathBuf::from);
         let thread = std::thread::Builder::new().name("jaco-mic".into()).spawn(move || {
+            if let Some(file) = test_file {
+                return play_file_as_mic(&file, sink, ready_tx, stop_rx);
+            }
             match open_stream(sink) {
                 Ok((stream, rate, name)) => {
                     let _ = ready_tx.send(Ok((rate, name)));
@@ -123,6 +128,34 @@ fn drain(samples: &Mutex<Vec<f32>>, resampler: Option<&LinearResampler>, flush: 
         None => raw,
         Some(r) => r.resample(&raw, flush),
     }
+}
+
+/// The `JACO_TEST_MIC` hook: feeds a WAV file into the recording at the speed of speech, 10 ms at a
+/// time, until the end of the file or the stop.
+fn play_file_as_mic(
+    file: &Path,
+    sink: Arc<Mutex<Vec<f32>>>,
+    ready: mpsc::Sender<Result<(u32, String)>>,
+    stop: mpsc::Receiver<()>,
+) {
+    let audio = match read_wav(file) {
+        Ok(a) => a,
+        Err(e) => {
+            let _ = ready.send(Err(e));
+            return;
+        }
+    };
+    let _ = ready.send(Ok((SAMPLE_RATE, format!("test file {}", file.display()))));
+    let step = SAMPLE_RATE as usize / 100;
+    let started = std::time::Instant::now();
+    for (i, chunk) in audio.chunks(step).enumerate() {
+        let due = started + std::time::Duration::from_millis(10 * (i as u64 + 1));
+        if stop.recv_timeout(due.saturating_duration_since(std::time::Instant::now())).is_ok() {
+            return;
+        }
+        sink.lock().unwrap().extend_from_slice(chunk);
+    }
+    let _ = stop.recv();
 }
 
 /// Opens the default input. Asks for 16 kHz mono when the device offers it (PipeWire resamples

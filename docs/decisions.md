@@ -77,3 +77,11 @@ faster, with better punctuation and capitals, and the base for live text). It is
 - Pieces are joined without the full stop the model puts at a pause when the next piece starts with
   a lowercase letter (the model's own sign of a continuation).
 - A space is added between two dictations, from the character before the cursor.
+
+## 2026-11-28: plan-next step B, live text
+
+The words appear in the field while the user speaks, as provisional text, and are committed at the
+stop (`live_text = true` by default, `--no-live-text` or `live_text = false` to type at the stop
+only). This reverses the phase 1 choice of switching the IBus engine only around the commit, as
+approved (Q3). Password fields are now refused at the start. Ported from the phone's
+`LiveTranscriber.kt` (previews every 0.5 s of the sentence being spoken).

@@ -17,6 +17,13 @@ use jaco_core::segmenter::Segmenter;
 
 /// How often new microphone audio goes to the sentence cutter.
 const POLL: Duration = Duration::from_millis(100);
+/// How often the sentence being spoken is transcribed again for the live text (as on the phone).
+const PREVIEW_EVERY: Duration = Duration::from_millis(500);
+/// Shorter unfinished audio is not worth a preview.
+const PREVIEW_MIN: usize = SAMPLE_RATE as usize * 3 / 10;
+
+/// Where live previews go, set once the field is held (the recording starts before that).
+pub type PreviewSlot = Arc<Mutex<Option<Arc<dyn Fn(&str) + Send + Sync>>>>;
 
 /// The model, shared between the loading thread and the sessions.
 #[derive(Default)]
@@ -85,7 +92,7 @@ pub struct Session {
 
 impl Session {
     /// `save_to`: a folder where the whole recording is saved as a WAV once the dictation ends.
-    pub fn start(model: Arc<ModelSlot>, save_to: Option<PathBuf>) -> Result<Self> {
+    pub fn start(model: Arc<ModelSlot>, save_to: Option<PathBuf>, preview: PreviewSlot) -> Result<Self> {
         let recorder = Recorder::start()?;
         let segmenter = Segmenter::new()?;
         let device_name = recorder.device_name.clone();
@@ -93,7 +100,7 @@ impl Session {
         let flag = stop.clone();
         let thread = std::thread::Builder::new()
             .name("jaco-session".into())
-            .spawn(move || run(recorder, segmenter, &model, &flag, save_to))?;
+            .spawn(move || run(recorder, segmenter, &model, &flag, save_to, &preview))?;
         Ok(Self { stop, thread, device_name })
     }
 
@@ -110,6 +117,7 @@ fn run(
     model: &ModelSlot,
     stop: &AtomicBool,
     save_to: Option<PathBuf>,
+    preview: &PreviewSlot,
 ) -> Result<Outcome> {
     let mut pending: VecDeque<Vec<f32>> = VecDeque::new();
     // The whole recording, kept only when it is to be saved.
@@ -128,23 +136,37 @@ fn run(
         transcribing: Duration::ZERO,
         after_stop: Duration::ZERO,
     };
-    let mut transcribe = |t: &Transcriber, samples: &[f32], out: &mut Outcome| {
-        let started = Instant::now();
-        let text = t.transcribe(samples);
-        out.transcribing += started.elapsed();
-        out.speech += Duration::from_secs_f64(samples.len() as f64 / SAMPLE_RATE as f64);
-        out.sentences += 1;
-        if !text.is_empty() {
-            texts.push(text);
-        }
-    };
 
-    // While recording: cut sentences as they end, transcribe them as soon as the model is there.
+    // While recording: cut sentences as they end, transcribe them as soon as the model is there,
+    // and show the finished sentences plus the one being spoken as live text.
+    let mut last_preview = Instant::now();
+    let mut shown_finished = 0;
     while !stop.load(Ordering::Acquire) {
         pending.extend(feed(recorder.take(), &mut segmenter));
         if let Some(t) = model.try_get() {
             while let Some(s) = pending.pop_front() {
-                transcribe(&t, &s, &mut out);
+                transcribe(&t, &s, &mut out, &mut texts);
+            }
+            let show = preview.lock().unwrap().clone();
+            if let Some(show) = show {
+                let finished = texts.len();
+                let due = last_preview.elapsed() >= PREVIEW_EVERY;
+                let mut partial = None;
+                if due && segmenter.speaking() {
+                    let audio = segmenter.unfinished();
+                    if audio.len() >= PREVIEW_MIN {
+                        partial = Some(t.transcribe(&audio));
+                        last_preview = Instant::now();
+                    }
+                }
+                if partial.is_some() || finished != shown_finished {
+                    let mut all: Vec<&str> = texts.iter().map(String::as_str).collect();
+                    if let Some(p) = &partial {
+                        all.push(p);
+                    }
+                    show(&jaco_core::text::join_pieces(&all));
+                    shown_finished = finished;
+                }
             }
         }
         std::thread::sleep(POLL);
@@ -156,7 +178,7 @@ fn run(
     pending.extend(segmenter.finish());
     let t = model.wait()?;
     for s in pending {
-        transcribe(&t, &s, &mut out);
+        transcribe(&t, &s, &mut out, &mut texts);
     }
     out.after_stop = stopped.elapsed();
     out.text = jaco_core::text::join_pieces(&texts);
@@ -168,6 +190,18 @@ fn run(
         }
     }
     Ok(out)
+}
+
+/// Transcribes one piece and keeps its text and timings.
+fn transcribe(t: &Transcriber, samples: &[f32], out: &mut Outcome, texts: &mut Vec<String>) {
+    let started = Instant::now();
+    let text = t.transcribe(samples);
+    out.transcribing += started.elapsed();
+    out.speech += Duration::from_secs_f64(samples.len() as f64 / SAMPLE_RATE as f64);
+    out.sentences += 1;
+    if !text.is_empty() {
+        texts.push(text);
+    }
 }
 
 /// Saves a recording as `dictation-<unix time>.wav` (float, exact samples) and the text typed live

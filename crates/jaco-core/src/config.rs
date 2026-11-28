@@ -21,6 +21,8 @@ pub struct Config {
     pub sounds: bool,
     /// Keep each dictation's audio (and the text typed) in ~/.local/share/jaco/recordings.
     pub save_audio: bool,
+    /// Show the words in the field while speaking (underlined until the stop).
+    pub live_text: bool,
 }
 
 impl Default for Config {
@@ -32,6 +34,7 @@ impl Default for Config {
             threads: 8,
             sounds: true,
             save_audio: false,
+            live_text: true,
         }
     }
 }
@@ -55,6 +58,10 @@ threads = 8
 
 # Short sounds when dictation starts, stops, or fails.
 sounds = true
+
+# Show the words in the field while you speak (underlined until you stop). Turn it off if an app
+# handles that badly: the text is then typed at the stop.
+live_text = true
 
 # Keep each dictation's audio and the text typed, in ~/.local/share/jaco/recordings (only on this
 # computer), to compare models on your own voice with scripts/compare.sh. Delete them when done.
@@ -96,8 +103,8 @@ mod tests {
         let c: Config = toml::from_str(TEMPLATE).unwrap();
         let d = Config::default();
         assert_eq!(
-            (c.model, c.provider, c.language, c.threads, c.sounds, c.save_audio),
-            (d.model, d.provider, d.language, d.threads, d.sounds, d.save_audio)
+            (c.model, c.provider, c.language, c.threads, c.sounds, c.save_audio, c.live_text),
+            (d.model, d.provider, d.language, d.threads, d.sounds, d.save_audio, d.live_text)
         );
     }
 

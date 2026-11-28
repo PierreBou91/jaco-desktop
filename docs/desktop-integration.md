@@ -14,9 +14,11 @@ How Jaco gets text into the focused field of another app, what we learned, and w
    waits for IBus to focus it on the field, refuses password fields, commits the text as one UTF-8
    string, and makes your engine global again.
 
-Jaco switches engines only around the commit, not for the whole dictation (Myna switches at the
-start). Simpler, and your layout is never replaced while you speak. Costs: a password field is refused
-only at the stop, and if focus moves to another field mid-dictation, the text goes there.
+With live text on (the default since plan-next step B), the engine is global for the whole
+dictation: switched at the start (once the recording has started, so no word is lost), password
+fields refused right then, provisional text shown while speaking, the final text committed and the
+user's engine given back at the stop. With live text off, the engine is switched only around the
+commit, as in phase 1. If focus moves to another field mid-dictation, the text goes there.
 
 ## Lessons taken from Myna's design notes
 
@@ -115,6 +117,24 @@ What the nested runs taught (fixed):
   closing punctuation. Tested in a nested session with a private field ("Bonjour." gives
   " Ça marche"). ibus-daemon reads `ActiveSurroundingText` once per engine name and keeps it until it
   restarts, so on a running session it takes effect after the next login.
+
+## Live text (plan-next step B, 2026-11-28)
+
+- About every 0.5 s while Silero hears speech, the sentence being spoken is transcribed again;
+  the finished sentences plus that one are shown as the field's provisional text
+  (`UpdatePreeditText`), cursor at the end, mode CLEAR (dropped, not committed, if focus leaves).
+  At the stop: provisional text cleared, final text committed (one insertion), engine given back.
+- The provisional text carries no attributes: on IBus 1.5.33 and 1.5.34 a non-empty attribute
+  list corrupts GNOME Shell's memory and eventually crashes it (Myna's notes; fixed in IBus 1.5.35).
+  The field draws its own underline.
+- GNOME Shell's IBus manager only records the new global engine name; it does not switch back.
+- No field focused at the start: no live text, the text is typed at the stop. Another input method
+  taking over mid-dictation: typed at the stop the one-shot way.
+- Tested end to end in a nested session with a private field and `JACO_TEST_MIC` (a WAV played as
+  the microphone): first words 2 s after the start, an update every 0.55 s, the last ones corrected
+  by context ("avant les années" to "avant les élections fédérales"), final text 28 ms after the stop.
+  In real apps: to test (Text Editor, Firefox, Herdr, VS Code), and whether GNOME's input source
+  indicator changes while dictating.
 
 ## App test matrix
 

@@ -81,7 +81,9 @@ on the GPU (`./scripts/fetch-models.sh parakeet-v3-fp32` downloads it), language
 sentence. Edit it and restart the daemon to change model; `-m`, `-p`, `-l` override it for one run.
 Without an NVIDIA GPU: `provider = "cpu"` and `model = "parakeet-v3"` (the phone's int8 model).
 
-Focus a text field, press `Super+Alt+Space`, speak, press it again: the text appears in the field.
+Focus a text field, press `Super+Alt+Space`, speak, press it again. While you speak, the words
+appear in the field, underlined (provisional, corrected as you go); at the stop they become normal
+text. `live_text = false` in the settings types at the stop only.
 Dictations of any length work: sentences are cut at your pauses and transcribed while you speak.
 A space is added when the new text would run on from what is before the cursor.
 `--save-audio` keeps each dictation's audio in `~/.local/share/jaco/recordings`, to compare models
@@ -99,7 +101,8 @@ The top bar button shows the state and toggles on click:
 White: idle. Orange: listening. Pulsing orange: transcribing. Red for 5 s: nothing was typed, the
 reason shows under the icon. Dimmed: the daemon is not running.
 
-To test typing without speaking (accents, a given app), focus the app within 3 seconds:
+Testing without speaking: `JACO_TEST_MIC=file.wav ./target/release/jaco daemon` plays a WAV file
+as the microphone. To type a given text into an app (accents...), focus it within 3 seconds:
 
 ```sh
 sleep 3; gdbus call --session --dest dev.pbou.Jaco --object-path /dev/pbou/Jaco \

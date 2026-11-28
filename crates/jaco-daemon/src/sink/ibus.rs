@@ -24,7 +24,7 @@ use zbus::blocking::{Connection, connection};
 use zbus::interface;
 use zbus::zvariant::{ObjectPath, OwnedObjectPath, StructureBuilder, Value};
 
-use super::{Refused, TextSink};
+use super::{LiveText, Refused, TextSink};
 
 const ENGINE_NAME: &str = "jaco";
 const COMPONENT_NAME: &str = "dev.pbou.Jaco";
@@ -99,63 +99,182 @@ impl IbusSink {
         Ok(self.conn.as_ref().unwrap())
     }
 
-    fn try_deliver(&mut self, text: &str) -> Result<String> {
+    /// Makes our engine global and waits for IBus to attach it to the focused field.
+    fn try_begin(&mut self) -> Result<Arc<IbusLive>> {
         let field = self.field.clone();
-        let conn = self.conn()?;
+        let conn = self.conn()?.clone();
         let t0 = Instant::now();
-
-        let previous = global_engine(conn)?;
-        let already_ours = previous.as_deref() == Some(ENGINE_NAME);
-        if !already_ours {
-            set_global_engine(conn, ENGINE_NAME)?;
+        let previous = global_engine(&conn)?.filter(|p| p != ENGINE_NAME);
+        if previous.is_some() || global_engine(&conn)?.is_none() {
+            set_global_engine(&conn, ENGINE_NAME)?;
         }
-        let switched = t0.elapsed();
+        let mut live = IbusLive {
+            conn,
+            field: field.clone(),
+            previous,
+            lead: false,
+            client: String::new(),
+            state: Mutex::new(LiveState::default()),
+        };
+        let (lock, cvar) = &*field;
+        let guard = lock.lock().unwrap();
+        let (guard, _) = cvar.wait_timeout_while(guard, FOCUS_WAIT, |f| !f.focused).unwrap();
+        drop(guard);
+        std::thread::sleep(CONTENT_TYPE_SETTLE);
+        let f = lock.lock().unwrap();
+        // A field that sends the text around the cursor: give it a moment to arrive.
+        let (f, _) = cvar
+            .wait_timeout_while(f, SURROUNDING_WAIT, |f| {
+                f.focused && f.sends_surrounding_text() && f.before_cursor.is_none()
+            })
+            .unwrap();
+        let refused = if !f.focused {
+            Some(Refused::NoField)
+        } else if f.secure() {
+            Some(Refused::SecureField)
+        } else {
+            None
+        };
+        let lead = needs_leading_space(f.before_cursor.flatten());
+        let client = f.client.clone();
+        drop(f);
+        if let Some(r) = refused {
+            live.cancel(); // gives the user's engine back
+            bail!(r);
+        }
+        eprintln!("[jaco] ibus: attached to {client:?} in {} ms", t0.elapsed().as_millis());
+        live.lead = lead;
+        live.client = client;
+        Ok(Arc::new(live))
+    }
 
+    fn begin_or_reconnect(&mut self) -> Result<Arc<IbusLive>> {
+        match self.try_begin() {
+            Err(e) if e.downcast_ref::<Refused>().is_none() => {
+                // Most likely IBus restarted under us: reconnect to the new daemon, once.
+                eprintln!("[jaco] ibus: {e:#}; reconnecting");
+                self.conn = None;
+                let again = self.try_begin();
+                if again.as_ref().is_err_and(|e| e.downcast_ref::<Refused>().is_none()) {
+                    self.conn = None;
+                }
+                again
+            }
+            other => other,
+        }
+    }
+}
+
+#[derive(Default)]
+struct LiveState {
+    /// Finished or cancelled: nothing more is sent.
+    done: bool,
+    /// What the field shows as provisional text now.
+    shown: String,
+}
+
+/// One dictation's hold on the focused field, through our IBus engine: provisional text while the
+/// user speaks, the final text at the end, and the user's own input method given back.
+pub struct IbusLive {
+    conn: Connection,
+    field: Shared,
+    /// The user's engine, to give back (None if ours was already global).
+    previous: Option<String>,
+    /// Put a space before the text (it would run on from what is before the cursor).
+    lead: bool,
+    client: String,
+    state: Mutex<LiveState>,
+}
+
+impl IbusLive {
+    fn with_lead(&self, text: &str) -> String {
+        if self.lead && !starts_with_closing_punctuation(text) && !text.is_empty() {
+            format!(" {text}")
+        } else {
+            text.to_string()
+        }
+    }
+
+    fn set_preedit(&self, state: &mut LiveState, text: &str) {
+        if state.shown == text {
+            return;
+        }
+        state.shown = text.to_string();
+        if let Err(e) = update_preedit(&self.conn, text) {
+            eprintln!("[jaco] ibus: cannot show the live text: {e}");
+        }
+    }
+
+    /// Gives the user's engine back, unless someone else took over meanwhile.
+    fn restore(&self) {
+        let Some(prev) = &self.previous else { return };
+        let still_ours = global_engine(&self.conn).is_ok_and(|g| g.as_deref() == Some(ENGINE_NAME));
+        if still_ours && let Err(e) = set_global_engine(&self.conn, prev) {
+            eprintln!("[jaco] ibus: could not give {prev:?} back: {e:#}");
+        }
+    }
+}
+
+impl LiveText for IbusLive {
+    fn show(&self, text: &str) {
+        let mut state = self.state.lock().unwrap();
+        if !state.done {
+            let t = self.with_lead(text);
+            self.set_preedit(&mut state, &t);
+        }
+    }
+
+    fn finish(&self, text: &str) -> Result<String> {
+        let mut state = self.state.lock().unwrap();
+        if state.done {
+            bail!("this dictation was already finished");
+        }
+        state.done = true;
+        let t0 = Instant::now();
+        // Provisional text always goes before the final one is committed.
+        self.set_preedit(&mut state, "");
         let result = (|| -> Result<String> {
-            let (lock, cvar) = &*field;
-            let guard = lock.lock().unwrap();
-            let (guard, _) = cvar.wait_timeout_while(guard, FOCUS_WAIT, |f| !f.focused).unwrap();
-            drop(guard);
-            std::thread::sleep(CONTENT_TYPE_SETTLE);
-            let f = lock.lock().unwrap();
-            // A field that sends the text around the cursor: give it a moment to arrive.
-            let (f, _) = cvar
-                .wait_timeout_while(f, SURROUNDING_WAIT, |f| {
-                    f.focused && f.sends_surrounding_text() && f.before_cursor.is_none()
-                })
-                .unwrap();
-            if !f.focused {
-                bail!(Refused::NoField);
+            {
+                let f = self.field.0.lock().unwrap();
+                if !f.focused {
+                    bail!(Refused::NoField);
+                }
+                if f.secure() {
+                    bail!(Refused::SecureField);
+                }
             }
-            if f.secure() {
-                bail!(Refused::SecureField);
-            }
-            let client = f.client.clone();
-            let before = f.before_cursor.flatten();
-            drop(f);
-            let text = with_leading_space(before, text);
-            // GNOME Shell can re-apply its input source behind us: check the switch stuck.
-            if global_engine(conn)?.as_deref() != Some(ENGINE_NAME) {
+            // GNOME Shell can re-apply its input source behind us, or the user switch: check.
+            if global_engine(&self.conn)?.as_deref() != Some(ENGINE_NAME) {
                 bail!(Refused::Taken);
             }
-            commit_text(conn, &text)?;
-            Ok(client)
+            commit_text(&self.conn, &self.with_lead(text))?;
+            let client = self.field.0.lock().unwrap().client.clone();
+            Ok(if client.is_empty() { self.client.clone() } else { client })
         })();
         let committed = t0.elapsed();
-
-        // Give the user's input method back, unless someone else already took over.
-        if let Some(prev) = previous.filter(|p| p != ENGINE_NAME)
-            && global_engine(conn)?.as_deref() == Some(ENGINE_NAME)
-        {
-            set_global_engine(conn, &prev)?;
-        }
+        self.restore();
         eprintln!(
-            "[jaco] ibus: switch {} ms, focus and commit {} ms, restore {} ms",
-            switched.as_millis(),
-            (committed - switched).as_millis(),
+            "[jaco] ibus: commit {} ms, restore {} ms",
+            committed.as_millis(),
             (t0.elapsed() - committed).as_millis()
         );
         result
+    }
+
+    fn cancel(&self) {
+        let mut state = self.state.lock().unwrap();
+        if state.done {
+            return;
+        }
+        state.done = true;
+        self.set_preedit(&mut state, "");
+        self.restore();
+    }
+}
+
+impl Drop for IbusLive {
+    fn drop(&mut self) {
+        self.cancel();
     }
 }
 
@@ -187,31 +306,33 @@ impl IbusSink {
 }
 
 impl TextSink for IbusSink {
+    fn begin(&mut self) -> Result<Arc<dyn LiveText>> {
+        Ok(self.begin_or_reconnect()?)
+    }
+
     fn deliver(&mut self, text: &str) -> Result<String> {
-        match self.try_deliver(text) {
+        let result = self.begin_or_reconnect().and_then(|live| live.finish(text));
+        match result {
             Err(e) if e.downcast_ref::<Refused>().is_none() => {
-                // Most likely IBus restarted under us: reconnect to the new daemon and try once more,
-                // so the dictation is not lost.
+                // The connection broke between the attach and the commit: once more, from scratch.
                 eprintln!("[jaco] ibus: {e:#}; reconnecting");
                 self.conn = None;
-                let again = self.try_deliver(text);
-                if again.as_ref().is_err_and(|e| e.downcast_ref::<Refused>().is_none()) {
-                    self.conn = None;
-                }
-                again
+                self.begin_or_reconnect().and_then(|live| live.finish(text))
             }
             other => other,
         }
     }
 }
 
-/// A space before the text when it would otherwise run on from what is already in the field: after
-/// a letter, digit or punctuation, not after a space, an opening bracket or quote, or at the start.
-/// Nothing when the field did not say what is before the cursor.
-fn with_leading_space(before: Option<char>, text: &str) -> String {
-    let joins = before.is_some_and(|c| !c.is_whitespace() && !"([{«“‘\"'/-".contains(c));
-    let starts_closing = text.chars().next().is_some_and(|c| ".,;:!?)]}»…".contains(c));
-    if joins && !starts_closing { format!(" {text}") } else { text.to_string() }
+/// Whether a dictation would run on from what is before the cursor: after a letter, digit or
+/// punctuation; not after a space, an opening bracket or quote, or at the start. False when the
+/// field did not say what is before the cursor.
+fn needs_leading_space(before: Option<char>) -> bool {
+    before.is_some_and(|c| !c.is_whitespace() && !"([{«“‘\"'/-".contains(c))
+}
+
+fn starts_with_closing_punctuation(text: &str) -> bool {
+    text.chars().next().is_some_and(|c| ".,;:!?)]}»…".contains(c))
 }
 
 /// The IBusText's string: ("IBusText", attachments, text, attributes).
@@ -293,6 +414,22 @@ fn set_global_engine(conn: &Connection, name: &str) -> Result<()> {
 
 fn commit_text(conn: &Connection, text: &str) -> Result<()> {
     conn.emit_signal(None::<&str>, ENGINE_PATH, "org.freedesktop.IBus.Engine", "CommitText", &ibus_text(text)?)?;
+    Ok(())
+}
+
+/// Shows `text` as the field's provisional text (empty: none), cursor at its end. The attribute
+/// list stays empty: on IBus 1.5.33 and 1.5.34 a non-empty one corrupts GNOME Shell's memory
+/// (Myna's notes, IBus issue fixed in 1.5.35); the field draws its own underline anyway.
+/// Mode 0 (CLEAR): if focus leaves, the field drops it rather than committing it.
+fn update_preedit(conn: &Connection, text: &str) -> Result<()> {
+    let cursor = text.chars().count() as u32;
+    conn.emit_signal(
+        None::<&str>,
+        ENGINE_PATH,
+        "org.freedesktop.IBus.Engine",
+        "UpdatePreeditText",
+        &(ibus_text(text)?, cursor, !text.is_empty(), 0u32),
+    )?;
     Ok(())
 }
 
@@ -478,15 +615,16 @@ impl Engine {
 
 #[cfg(test)]
 mod tests {
-    use super::with_leading_space;
+    use super::{needs_leading_space, starts_with_closing_punctuation};
 
     #[test]
     fn a_space_only_where_text_would_run_on() {
-        assert_eq!(with_leading_space(Some('.'), "Bonjour"), " Bonjour");
-        assert_eq!(with_leading_space(Some('a'), "suite"), " suite");
-        assert_eq!(with_leading_space(Some(' '), "suite"), "suite");
-        assert_eq!(with_leading_space(Some('('), "suite"), "suite");
-        assert_eq!(with_leading_space(None, "Début"), "Début");
-        assert_eq!(with_leading_space(Some('a'), ", et"), ", et");
+        assert!(needs_leading_space(Some('.')));
+        assert!(needs_leading_space(Some('a')));
+        assert!(!needs_leading_space(Some(' ')));
+        assert!(!needs_leading_space(Some('(')));
+        assert!(!needs_leading_space(None));
+        assert!(starts_with_closing_punctuation(", et"));
+        assert!(!starts_with_closing_punctuation("et"));
     }
 }

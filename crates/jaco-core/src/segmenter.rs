@@ -101,6 +101,17 @@ impl Segmenter {
         out
     }
 
+    /// The audio of the sentence being spoken (since the end of the last piece), for live previews.
+    pub fn unfinished(&self) -> Vec<f32> {
+        let from = self.last_end.saturating_sub(self.base).min(self.audio.len());
+        [&self.audio[from..], &self.leftover[..]].concat()
+    }
+
+    /// Whether the detector hears speech right now.
+    pub fn speaking(&self) -> bool {
+        self.vad.detected()
+    }
+
     /// Cuts a whole recording at once (files, tests).
     pub fn split(samples: &[f32]) -> Result<Vec<Vec<f32>>> {
         let mut s = Self::new()?;

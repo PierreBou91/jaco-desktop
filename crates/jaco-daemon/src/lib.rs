@@ -16,8 +16,8 @@ use jaco_core::cues::{Cue, Player};
 use jaco_core::engine::Transcriber;
 
 use control::{ControlService, Event};
-use session::{ModelSlot, Session};
-use sink::TextSink;
+use session::{ModelSlot, PreviewSlot, Session};
+use sink::{LiveText, Refused, TextSink};
 
 /// A toggle arriving this soon after the previous one is ignored. GNOME repeats a held shortcut's
 /// command (after 500 ms, then every 30 ms), and each repeat must not start or stop a dictation.
@@ -32,7 +32,13 @@ pub struct Options {
     pub sounds: bool,
     /// Save every dictation's audio as a WAV in this folder (to compare models on real speech).
     pub save_audio: Option<std::path::PathBuf>,
+    /// Show the words in the field while the user speaks (provisional, underlined).
+    pub live_text: bool,
 }
+
+/// A dictation in progress: its session, its hold on the field when live text is on, and where its
+/// previews go.
+type Dictation = (Session, Option<Arc<dyn LiveText>>, PreviewSlot);
 
 /// Runs the daemon. `load` builds the model; it runs in the background while the daemon already
 /// answers, so a dictation started during the load is recorded and typed once the model is ready.
@@ -76,7 +82,7 @@ where
     ));
 
     let mut last_toggle: Option<Instant> = None;
-    let mut session: Option<Session> = None;
+    let mut session: Option<Dictation> = None;
     // While Some, the state is "error" until that moment.
     let mut error_until: Option<Instant> = None;
 
@@ -137,24 +143,55 @@ where
             None => {
                 error_until = None;
                 cue(Cue::Start);
-                match Session::start(model.clone(), options.save_audio.clone()) {
-                    Ok(s) => {
-                        log(&format!("recording from {:?}", s.device_name));
-                        session = Some(s);
-                        control.set_state("recording", "");
+                let slot = PreviewSlot::default();
+                // Recording first, so no word is lost while the field is being found.
+                let s = match Session::start(model.clone(), options.save_audio.clone(), slot.clone()) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        fail(format!("cannot record: {e:#}"), &mut error_until);
+                        continue;
                     }
-                    Err(e) => fail(format!("cannot record: {e:#}"), &mut error_until),
-                }
+                };
+                log(&format!("recording from {:?}", s.device_name));
+                let live = if options.live_text {
+                    match sink.begin() {
+                        Ok(live) => {
+                            let shown = live.clone();
+                            *slot.lock().unwrap() = Some(Arc::new(move |t: &str| shown.show(t)));
+                            Some(live)
+                        }
+                        Err(e) if matches!(e.downcast_ref::<Refused>(), Some(Refused::SecureField)) => {
+                            let _ = s.finish(); // nothing of it is typed
+                            fail(format!("not dictating: {e}"), &mut error_until);
+                            continue;
+                        }
+                        Err(e) => {
+                            log(&format!("no live text ({e:#}): the text is typed at the stop"));
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
+                session = Some((s, live, slot));
+                control.set_state("recording", "");
             }
-            Some(s) => {
+            Some((s, live, slot)) => {
                 cue(Cue::Stop);
                 control.set_state("transcribing", "");
-                match finish(s, at, &mut sink) {
+                match finish(s, live, &slot, at, &mut sink) {
                     Ok(()) => control.set_state(rest(), ""),
                     Err(message) => fail(message, &mut error_until),
                 }
             }
         }
+    }
+    if let Some((s, live, slot)) = session.take() {
+        slot.lock().unwrap().take();
+        if let Some(live) = live {
+            live.cancel();
+        }
+        let _ = s.finish();
     }
     log("quitting");
     drop(control);
@@ -168,22 +205,50 @@ fn describe(t: &Transcriber) -> String {
 
 /// Ends a dictation and delivers its text. `Err` carries a message for the user when no text was
 /// typed for a reason they should know about. No speech is not an error.
-fn finish(s: Session, pressed: Instant, sink: &mut dyn TextSink) -> Result<(), String> {
-    let o = s.finish().map_err(|e| format!("{e:#}"))?;
+fn finish(
+    s: Session,
+    live: Option<Arc<dyn LiveText>>,
+    slot: &PreviewSlot,
+    pressed: Instant,
+    sink: &mut dyn TextSink,
+) -> Result<(), String> {
+    let outcome = s.finish();
+    slot.lock().unwrap().take(); // the session has ended: no more previews
+    let o = match outcome {
+        Ok(o) => o,
+        Err(e) => {
+            if let Some(l) = &live {
+                l.cancel();
+            }
+            return Err(format!("{e:#}"));
+        }
+    };
     if o.text.is_empty() {
+        if let Some(l) = &live {
+            l.cancel();
+        }
         log(&format!("no speech ({} sentences heard)", o.sentences));
         return Ok(());
     }
-    let target = sink.deliver(&o.text).map_err(|e| format!("not typed: {e:#}"))?;
+    let typed = match &live {
+        Some(l) => match l.finish(&o.text) {
+            // Another input method took over during the dictation: type it the one-shot way.
+            Err(e) if matches!(e.downcast_ref::<Refused>(), Some(Refused::Taken)) => sink.deliver(&o.text),
+            other => other,
+        },
+        None => sink.deliver(&o.text),
+    };
+    let target = typed.map_err(|e| format!("not typed: {e:#}"))?;
     log(&format!(
         "typed {} chars into {target:?}: {} sentences, {:.1} s of speech, transcribed in {} ms \
-         ({} ms after the stop), stop to text {} ms",
+         ({} ms after the stop), stop to text {} ms{}",
         o.text.chars().count(),
         o.sentences,
         o.speech.as_secs_f64(),
         o.transcribing.as_millis(),
         o.after_stop.as_millis(),
-        pressed.elapsed().as_millis()
+        pressed.elapsed().as_millis(),
+        if live.is_some() { ", with live text" } else { "" }
     ));
     Ok(())
 }

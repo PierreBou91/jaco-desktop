@@ -53,6 +53,9 @@ enum Command {
         /// No start, stop and error sounds.
         #[arg(long)]
         no_sounds: bool,
+        /// Type the text at the stop only, without showing it while speaking.
+        #[arg(long)]
+        no_live_text: bool,
         /// Save each dictation's audio as a WAV, in ~/.local/share/jaco/recordings (stays on this
         /// computer; to replay it through other models with `jaco transcribe --vad`).
         #[arg(long)]
@@ -102,7 +105,7 @@ fn main() -> Result<()> {
         }
         Command::Transcribe { engine, files } => transcribe(engine, files),
         Command::Listen { engine } => listen(engine),
-        Command::Daemon { model, provider, lang, threads, config, debug, models_dir, no_sounds, save_audio } => {
+        Command::Daemon { model, provider, lang, threads, config, debug, models_dir, no_sounds, no_live_text, save_audio } => {
             let path = config.unwrap_or_else(jaco_core::config::default_path);
             let c = jaco_core::config::Config::load_or_create(&path)?;
             eprintln!("[jaco] settings from {}", path.display());
@@ -120,7 +123,8 @@ fn main() -> Result<()> {
                 let home = std::env::var_os("HOME").unwrap_or_default();
                 PathBuf::from(home).join(".local/share/jaco/recordings")
             });
-            jaco_daemon::run(move || load(&engine), jaco_daemon::Options { sounds: !no_sounds, save_audio })
+            let live_text = c.live_text && !no_live_text;
+            jaco_daemon::run(move || load(&engine), jaco_daemon::Options { sounds: !no_sounds, save_audio, live_text })
         }
     }
 }
