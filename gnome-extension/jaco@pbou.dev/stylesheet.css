@@ -1,0 +1,7 @@
+.jaco-tooltip {
+    background-color: rgba(19, 18, 17, 0.95);
+    color: #f2f0ee;
+    border-radius: 8px;
+    padding: 6px 10px;
+    font-size: 0.9em;
+}

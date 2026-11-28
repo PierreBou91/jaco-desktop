@@ -37,6 +37,9 @@ enum Command {
     Daemon {
         #[command(flatten)]
         engine: EngineArgs,
+        /// No start, stop and error sounds.
+        #[arg(long)]
+        no_sounds: bool,
     },
 }
 
@@ -79,7 +82,9 @@ fn main() -> Result<()> {
         }
         Command::Transcribe { engine, files } => transcribe(engine, files),
         Command::Listen { engine } => listen(engine),
-        Command::Daemon { engine } => jaco_daemon::run(load(&engine)?),
+        Command::Daemon { engine, no_sounds } => {
+            jaco_daemon::run(move || load(&engine), jaco_daemon::Options { sounds: !no_sounds })
+        }
     }
 }
 

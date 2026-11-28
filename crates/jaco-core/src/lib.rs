@@ -1,6 +1,7 @@
 //! Jaco's platform-independent core: audio in, models, transcription, measurements.
 
 pub mod audio;
+pub mod cues;
 pub mod engine;
 pub mod gpu;
 pub mod models;

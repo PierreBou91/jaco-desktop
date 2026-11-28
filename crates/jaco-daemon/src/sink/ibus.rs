@@ -33,6 +33,9 @@ const ENGINE_PATH: &str = "/org/freedesktop/IBus/Engine/Jaco";
 const IBUS: &str = "org.freedesktop.IBus";
 const IBUS_PATH: &str = "/org/freedesktop/IBus";
 
+/// The client name of the input context IBus focuses when no real field has focus.
+const FAKE_CLIENT: &str = "fake";
+
 /// How long to wait for IBus to focus our engine on the field after the switch.
 const FOCUS_WAIT: Duration = Duration::from_millis(400);
 /// IBus sends the field's content type (password or not) right after focusing the engine, as a
@@ -163,14 +166,20 @@ impl IbusSink {
 
 impl TextSink for IbusSink {
     fn deliver(&mut self, text: &str) -> Result<String> {
-        let result = self.try_deliver(text);
-        if let Err(e) = &result
-            && e.downcast_ref::<Refused>().is_none()
-        {
-            // Most likely IBus restarted: reconnect at the next delivery.
-            self.conn = None;
+        match self.try_deliver(text) {
+            Err(e) if e.downcast_ref::<Refused>().is_none() => {
+                // Most likely IBus restarted under us: reconnect to the new daemon and try once more,
+                // so the dictation is not lost.
+                eprintln!("[jaco] ibus: {e:#}; reconnecting");
+                self.conn = None;
+                let again = self.try_deliver(text);
+                if again.as_ref().is_err_and(|e| e.downcast_ref::<Refused>().is_none()) {
+                    self.conn = None;
+                }
+                again
+            }
+            other => other,
         }
-        result
     }
 }
 
@@ -190,11 +199,9 @@ fn open(field: Shared) -> Result<Connection> {
     Ok(conn)
 }
 
-/// `$IBUS_ADDRESS`, else what `ibus address` says (it knows where the daemon of this session wrote it).
+/// What `ibus address` says, asked again at every connection: GNOME Shell restarts ibus-daemon (for
+/// example when Xwayland starts), and the new daemon listens elsewhere. It honours `$IBUS_ADDRESS`.
 fn ibus_address() -> Result<String> {
-    if let Ok(a) = std::env::var("IBUS_ADDRESS") {
-        return Ok(a);
-    }
     let out = std::process::Command::new("ibus").arg("address").output().context("cannot run `ibus address`")?;
     let a = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if a.is_empty() || a == "(null)" {
@@ -368,7 +375,9 @@ impl Engine {
         self.set_focus(true, Some(""));
     }
     fn focus_in_id(&self, _object_path: &str, client: &str) {
-        self.set_focus(true, Some(client));
+        // With nothing focused, IBus attaches engines to an internal input context of its own,
+        // the client "fake": a commit there reaches no field.
+        self.set_focus(client != FAKE_CLIENT, Some(client));
     }
     fn focus_out(&self) {
         self.set_focus(false, None);

@@ -10,6 +10,10 @@ Parked ideas and open questions, not scheduled.
 - The microphone path resamples with sherpa-onnx's linear resampler when the device does not offer
   16 kHz directly. Check what PipeWire gives and whether resampling quality matters for WER.
 - `fetch-gpu-libs.sh` keeps the 1.75 GB of downloaded archives in `dl/`; delete them after unpacking?
-- Cohere on 3.8 s of a quiet room (nobody speaking to it) produced "C'est une très bonne chose.": either
+- Cohere invents text from near silence: 3.8 s of a quiet room gave "C'est une très bonne chose.", and
+  1 s with only the start tone gave text too (2026-11-28). Trim silence with Silero VAD before
+  transcribing (and check the start tone is not what it hears). Earlier note: Cohere on 3.8 s of a quiet room (nobody speaking to it) produced "C'est une très bonne chose.": either
   background sound or an invented sentence. If invented, trim silence with Silero VAD (voice activity
   detection) before transcribing, as the daemon will need anyway.
+- Test the password refusal in a real app (a Firefox login form): deferred by Pierre on 2026-11-28; so
+  far tested only with a private IBus field set to purpose PASSWORD.

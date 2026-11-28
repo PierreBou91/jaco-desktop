@@ -3,8 +3,8 @@
 //! - `Toggle()`: start or stop a dictation. A GNOME custom shortcut calls it with
 //!   `gdbus call --session --dest dev.pbou.Jaco --object-path /dev/pbou/Jaco --method dev.pbou.Jaco.Toggle`.
 //! - `TypeText(s)`: deliver this text as if it had been dictated (testing, e.g. accents per app).
-//! - `State` property ("idle", "recording", "transcribing"), with change signals, for the top bar
-//!   button.
+//! - `State` property ("loading", "idle", "recording", "transcribing", "error"), with change signals, for the
+//!   top bar button. "error" lasts 5 seconds; `LastMessage` then says what went wrong.
 
 use std::sync::mpsc::Sender;
 use std::time::Instant;
@@ -16,8 +16,10 @@ use zbus::interface;
 pub const NAME: &str = "dev.pbou.Jaco";
 pub const PATH: &str = "/dev/pbou/Jaco";
 
-/// What the outside world asks of the controller, stamped when it arrived.
+/// What reaches the controller: requests from D-Bus (stamped when they arrived), and the model
+/// once its background load ends.
 pub enum Event {
+    Loaded(Box<anyhow::Result<jaco_core::engine::Transcriber>>),
     Toggle(Instant),
     TypeText(String),
     /// Ctrl+C or SIGTERM: leave cleanly.
@@ -27,6 +29,7 @@ pub enum Event {
 struct Control {
     events: Sender<Event>,
     state: &'static str,
+    last_message: String,
 }
 
 #[interface(name = "dev.pbou.Jaco")]
@@ -43,6 +46,11 @@ impl Control {
     fn state(&self) -> &str {
         self.state
     }
+
+    #[zbus(property)]
+    fn last_message(&self) -> &str {
+        &self.last_message
+    }
 }
 
 /// Owns the bus name while alive.
@@ -54,17 +62,25 @@ impl ControlService {
     pub fn start(events: Sender<Event>) -> Result<Self> {
         let conn = connection::Builder::session()?
             .name(NAME)?
-            .serve_at(PATH, Control { events, state: "idle" })?
+            .serve_at(PATH, Control { events, state: "idle", last_message: String::new() })?
             .build()
             .context("cannot take the D-Bus name dev.pbou.Jaco (is another Jaco daemon running?)")?;
         Ok(Self { conn })
     }
 
-    pub fn set_state(&self, state: &'static str) {
+    /// Publishes a new state, and the message that goes with it ("" for none).
+    pub fn set_state(&self, state: &'static str, message: &str) {
         let set = || -> zbus::Result<()> {
             let iface = self.conn.object_server().interface::<_, Control>(PATH)?;
-            iface.get_mut().state = state;
-            zbus::block_on(iface.get().state_changed(iface.signal_emitter()))
+            {
+                let mut c = iface.get_mut();
+                c.state = state;
+                c.last_message = message.to_string();
+            }
+            let c = iface.get();
+            // Message first, so a listener reacting to the state already sees its message.
+            zbus::block_on(c.last_message_changed(iface.signal_emitter()))?;
+            zbus::block_on(c.state_changed(iface.signal_emitter()))
         };
         if let Err(e) = set() {
             eprintln!("[jaco] cannot publish state {state}: {e}");

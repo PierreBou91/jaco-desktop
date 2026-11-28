@@ -1,0 +1,7 @@
+{
+    "uuid": "jaco@pbou.dev",
+    "name": "Jaco",
+    "description": "Top bar microphone for Jaco, the offline dictation app: shows when Jaco listens, click to start or stop.",
+    "shell-version": ["50"],
+    "url": "https://github.com/PierreBou91/jaco-desktop"
+}

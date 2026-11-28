@@ -15,6 +15,9 @@ See `docs/plan-phase1.md`.
 | `crates/jaco-cli` | The `jaco` command, to try and measure models, and run the daemon. |
 | `scripts/fetch-gpu-libs.sh` | Fetches the CUDA build and NVIDIA libraries for the GPU. |
 | `scripts/gnome-shortcut.sh` | Adds or removes the GNOME keyboard shortcut. |
+| `gnome-extension/` | The top bar microphone button (GNOME Shell extension). |
+| `scripts/gnome-extension.sh` | Installs or removes that extension. |
+| `scripts/nested-shell.sh` | Tries the extension in a nested GNOME window (needs `mutter-dev-bin`). |
 | `docs/` | Plan, decisions, measurements. |
 
 ## Build
@@ -58,7 +61,18 @@ Models are sherpa-onnx packages in `~/models/stt` (or `$JACO_MODELS_DIR`).
 ```
 
 Focus a text field, press `Super+Alt+Space`, speak, press it again: the text appears in the field.
-The daemon's terminal logs each step and its timings (never the text itself).
+The daemon's terminal logs each step and its timings (never the text itself). It plays a short
+rising tone at the start, a falling one at the stop, a low one on error (`--no-sounds` to silence).
+
+The top bar button shows the state and toggles on click:
+
+```sh
+./scripts/gnome-extension.sh install          # once, then log out and back in (Wayland loads it at login)
+./scripts/gnome-extension.sh uninstall
+```
+
+White: idle. Orange: listening. Pulsing orange: transcribing. Red for 5 s: nothing was typed, the
+reason shows under the icon. Dimmed: the daemon is not running.
 
 To test typing without speaking (accents, a given app), focus the app within 3 seconds:
 

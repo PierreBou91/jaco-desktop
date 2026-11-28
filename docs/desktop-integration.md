@@ -67,16 +67,49 @@ input context), so nothing was typed into real apps:
 - Six `Toggle` calls 30 ms apart (a held key) started one recording; the stop 2.9 s later worked.
   Quiet room: "no speech", nothing typed.
 
+## Top bar button (step 3)
+
+`gnome-extension/jaco@pbou.dev/`, installed with `scripts/gnome-extension.sh install` (a link in
+`~/.local/share/gnome-shell/extensions`, enabled in `org.gnome.shell enabled-extensions`). It watches
+`dev.pbou.Jaco`'s `State` and `LastMessage`: dimmed when the daemon is not running, white when idle,
+orange `#FF8A4C` while recording, pulsing orange while transcribing, red for 5 s on error with the
+reason under the icon. A click calls `Toggle`; no menu, `can_focus` false.
+
+Tried first in a nested GNOME Shell (`scripts/nested-shell.sh`, needs `mutter-dev-bin`), 2026-11-28:
+every state looked right to Pierre, a dictation by clicking typed into the nested Text Editor, and
+the error showed "no text field has focus". The real session answered the focus question (below).
+
+Real session, after a re-login (2026-11-28): the button and the shortcut typed into GNOME Text
+Editor, Firefox and Herdr; a click on the button does not take focus from the field. Only the very
+first try (in Herdr) typed nothing, probably because the daemon was still loading its model: it took
+its D-Bus name only once loaded, so a press then did nothing, silently. Now the daemon answers at once
+and loads in the background ("loading" state, dimmed pulsing icon); a dictation started meanwhile is
+typed once the model is ready (tested in the nested shell with Cohere, 5 s to load).
+
+What the nested runs taught (fixed):
+- **GNOME restarts ibus-daemon** (with `-r --xim`, e.g. when Xwayland starts): the new daemon listens
+  at a new address. The daemon now asks `ibus address` at every connection and, when a delivery fails
+  on the connection, reconnects and retries the same text once, so the dictation is not lost.
+- **With no field focused, IBus focuses engines on an internal context, client "fake"**: a commit
+  there reaches nothing but looked successful. "fake" now counts as no field.
+- **Traps for testing on this desktop**: IBus runs as the systemd user unit
+  `org.freedesktop.IBus.session.GNOME.service`, so `ibus restart` restarts the real session's IBus
+  whatever the environment says. Stop a nested IBus by its PID instead. And only ever delete or
+  restore the IBus address file your own test created: the session's own may have been rewritten
+  legitimately in the meantime.
+
 ## App test matrix
 
 Dictate (or use `TypeText`, see README) into each, with French accents. To fill in.
 
 | App | Toolkit | Result | Notes |
 |---|---|---|---|
-| GNOME Text Editor | GTK4 | | |
-| Firefox | GTK3 | | |
+| Herdr (its terminal, running Claude Code) | GPUI | works | Pierre, 2026-11-28 |
+| WhatsApp Web in Firefox | GTK3 | works | Pierre, 2026-11-28 |
+| GNOME Text Editor | GTK4 | works | Pierre, 2026-11-28, shortcut and button |
+| Firefox | GTK3 | works | Pierre, 2026-11-28 |
 | VS Code | Electron | | |
 | GNOME Terminal or Ptyxis | VTE | | |
 | A Qt app | Qt | | |
 | A Flatpak app | | | |
-| A password field (e.g. Firefox login) | | must refuse | |
+| A password field (e.g. Firefox login) | | must refuse | deferred (Pierre, 2026-11-28); refusal tested with a private IBus field only |
