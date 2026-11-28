@@ -85,3 +85,10 @@ stop (`live_text = true` by default, `--no-live-text` or `live_text = false` to 
 only). This reverses the phase 1 choice of switching the IBus engine only around the commit, as
 approved (Q3). Password fields are now refused at the start. Ported from the phone's
 `LiveTranscriber.kt` (previews every 0.5 s of the sentence being spoken).
+
+## 2026-11-28: live text types each sentence as it ends
+
+Pierre's choice (option A) after Herdr showed a long provisional text running off the line: only
+the sentence being spoken stays provisional, finished sentences are typed at once, their final
+full stop held until the next sentence shows whether it continues. Rejected: live text off in
+terminals only (Herdr does not identify as one), and keeping the whole dictation provisional.

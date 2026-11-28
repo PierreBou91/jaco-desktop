@@ -156,8 +156,7 @@ where
                 let live = if options.live_text {
                     match sink.begin() {
                         Ok(live) => {
-                            let shown = live.clone();
-                            *slot.lock().unwrap() = Some(Arc::new(move |t: &str| shown.show(t)));
+                            *slot.lock().unwrap() = Some(live.clone());
                             Some(live)
                         }
                         Err(e) if matches!(e.downcast_ref::<Refused>(), Some(Refused::SecureField)) => {
@@ -230,13 +229,19 @@ fn finish(
         log(&format!("no speech ({} sentences heard)", o.sentences));
         return Ok(());
     }
+    // The sentences were typed live as they ended; what is left (a held full stop, or everything
+    // if no field was held or it stopped taking text) goes now.
     let typed = match &live {
-        Some(l) => match l.finish(&o.text) {
-            // Another input method took over during the dictation: type it the one-shot way.
-            Err(e) if matches!(e.downcast_ref::<Refused>(), Some(Refused::Taken)) => sink.deliver(&o.text),
+        Some(l) if o.live => match l.finish(&o.remaining) {
+            // Another input method took over at the very end: type the rest the one-shot way.
+            Err(e) if matches!(e.downcast_ref::<Refused>(), Some(Refused::Taken)) => sink.deliver(&o.remaining),
             other => other,
         },
-        None => sink.deliver(&o.text),
+        Some(l) => {
+            l.cancel();
+            sink.deliver(&o.remaining)
+        }
+        None => sink.deliver(&o.remaining),
     };
     let target = typed.map_err(|e| format!("not typed: {e:#}"))?;
     log(&format!(

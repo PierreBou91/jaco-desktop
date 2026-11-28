@@ -137,6 +137,14 @@ impl IbusSink {
         };
         let lead = needs_leading_space(f.before_cursor.flatten());
         let client = f.client.clone();
+        // What the field says about itself (numbers only, never its text): to tell apps apart.
+        eprintln!(
+            "[jaco] ibus: field purpose {}, hints {:#x}, capabilities {:#x}, text around cursor {}",
+            f.purpose,
+            f.hints,
+            f.caps,
+            if f.before_cursor.is_some() { "reported" } else { "not reported" }
+        );
         drop(f);
         if let Some(r) = refused {
             live.cancel(); // gives the user's engine back
@@ -169,6 +177,8 @@ impl IbusSink {
 struct LiveState {
     /// Finished or cancelled: nothing more is sent.
     done: bool,
+    /// Something was typed already (the leading space only goes before the first part).
+    typed: bool,
     /// What the field shows as provisional text now.
     shown: String,
 }
@@ -187,8 +197,28 @@ pub struct IbusLive {
 }
 
 impl IbusLive {
-    fn with_lead(&self, text: &str) -> String {
-        if self.lead && !starts_with_closing_punctuation(text) && !text.is_empty() {
+    /// Types `text` if the field still takes it from us: focused, not a password field, and our
+    /// engine still the global one (GNOME Shell can re-apply its input source, or the user switch).
+    fn commit_now(&self, state: &mut LiveState, text: &str) -> Result<()> {
+        {
+            let f = self.field.0.lock().unwrap();
+            if !f.focused {
+                bail!(Refused::NoField);
+            }
+            if f.secure() {
+                bail!(Refused::SecureField);
+            }
+        }
+        if global_engine(&self.conn)?.as_deref() != Some(ENGINE_NAME) {
+            bail!(Refused::Taken);
+        }
+        commit_text(&self.conn, &self.with_lead(state, text))?;
+        state.typed = true;
+        Ok(())
+    }
+
+    fn with_lead(&self, state: &LiveState, text: &str) -> String {
+        if self.lead && !state.typed && !starts_with_closing_punctuation(text) && !text.is_empty() {
             format!(" {text}")
         } else {
             text.to_string()
@@ -219,9 +249,18 @@ impl LiveText for IbusLive {
     fn show(&self, text: &str) {
         let mut state = self.state.lock().unwrap();
         if !state.done {
-            let t = self.with_lead(text);
+            let t = self.with_lead(&state, text);
             self.set_preedit(&mut state, &t);
         }
+    }
+
+    fn commit(&self, text: &str) -> Result<()> {
+        let mut state = self.state.lock().unwrap();
+        if state.done {
+            bail!("this dictation was already finished");
+        }
+        self.set_preedit(&mut state, "");
+        self.commit_now(&mut state, text)
     }
 
     fn finish(&self, text: &str) -> Result<String> {
@@ -233,24 +272,7 @@ impl LiveText for IbusLive {
         let t0 = Instant::now();
         // Provisional text always goes before the final one is committed.
         self.set_preedit(&mut state, "");
-        let result = (|| -> Result<String> {
-            {
-                let f = self.field.0.lock().unwrap();
-                if !f.focused {
-                    bail!(Refused::NoField);
-                }
-                if f.secure() {
-                    bail!(Refused::SecureField);
-                }
-            }
-            // GNOME Shell can re-apply its input source behind us, or the user switch: check.
-            if global_engine(&self.conn)?.as_deref() != Some(ENGINE_NAME) {
-                bail!(Refused::Taken);
-            }
-            commit_text(&self.conn, &self.with_lead(text))?;
-            let client = self.field.0.lock().unwrap().client.clone();
-            Ok(if client.is_empty() { self.client.clone() } else { client })
-        })();
+        let result = if text.is_empty() { Ok(()) } else { self.commit_now(&mut state, text) };
         let committed = t0.elapsed();
         self.restore();
         eprintln!(
@@ -258,7 +280,9 @@ impl LiveText for IbusLive {
             committed.as_millis(),
             (t0.elapsed() - committed).as_millis()
         );
-        result
+        result?;
+        let client = self.field.0.lock().unwrap().client.clone();
+        Ok(if client.is_empty() { self.client.clone() } else { client })
     }
 
     fn cancel(&self) {

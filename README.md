@@ -81,9 +81,9 @@ on the GPU (`./scripts/fetch-models.sh parakeet-v3-fp32` downloads it), language
 sentence. Edit it and restart the daemon to change model; `-m`, `-p`, `-l` override it for one run.
 Without an NVIDIA GPU: `provider = "cpu"` and `model = "parakeet-v3"` (the phone's int8 model).
 
-Focus a text field, press `Super+Alt+Space`, speak, press it again. While you speak, the words
-appear in the field, underlined (provisional, corrected as you go); at the stop they become normal
-text. `live_text = false` in the settings types at the stop only.
+Focus a text field, press `Super+Alt+Space`, speak, press it again. While you speak, the sentence
+you are saying appears in the field, underlined (provisional, corrected as you go); each sentence
+becomes normal text when you pause after it, the last one at the stop. `live_text = false` in the settings types at the stop only.
 Dictations of any length work: sentences are cut at your pauses and transcribed while you speak.
 A space is added when the new text would run on from what is before the cursor.
 `--save-audio` keeps each dictation's audio in `~/.local/share/jaco/recordings`, to compare models

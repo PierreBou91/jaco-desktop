@@ -120,10 +120,17 @@ What the nested runs taught (fixed):
 
 ## Live text (plan-next step B, 2026-11-28)
 
-- About every 0.5 s while Silero hears speech, the sentence being spoken is transcribed again;
-  the finished sentences plus that one are shown as the field's provisional text
-  (`UpdatePreeditText`), cursor at the end, mode CLEAR (dropped, not committed, if focus leaves).
-  At the stop: provisional text cleared, final text committed (one insertion), engine given back.
+- About every 0.5 s while Silero hears speech, the sentence being spoken is transcribed again and
+  shown as the field's provisional text (`UpdatePreeditText`), cursor at the end, mode CLEAR
+  (dropped, not committed, if focus leaves). Each finished sentence is typed as soon as it ends,
+  so only the sentence being spoken is provisional: in Herdr, which draws provisional text on one
+  line without wrapping, a whole dictation as provisional text ran off the edge (Pierre,
+  2026-11-28). A sentence's final full stop is held back (shown, not typed) until the next sentence
+  starts: a lowercase start drops it. Nothing typed is ever erased, so this works in fields that do
+  not report the text around the cursor; the result is the same text as joining the sentences.
+  At the stop: the last sentence and a held full stop are typed, the engine given back.
+- Herdr's field: purpose 0 (free form), no hints, capabilities 0x9 (provisional text, focus), no
+  text around the cursor. Nothing tells it apart as a terminal.
 - The provisional text carries no attributes: on IBus 1.5.33 and 1.5.34 a non-empty attribute
   list corrupts GNOME Shell's memory and eventually crashes it (Myna's notes; fixed in IBus 1.5.35).
   The field draws its own underline.
@@ -132,9 +139,10 @@ What the nested runs taught (fixed):
   taking over mid-dictation: typed at the stop the one-shot way.
 - Tested end to end in a nested session with a private field and `JACO_TEST_MIC` (a WAV played as
   the microphone): first words 2 s after the start, an update every 0.55 s, the last ones corrected
-  by context ("avant les années" to "avant les élections fédérales"), final text 28 ms after the stop.
-  In real apps: to test (Text Editor, Firefox, Herdr, VS Code), and whether GNOME's input source
-  indicator changes while dictating.
+  by context ("avant les années" to "avant les élections fédérales"); with 30 s and three
+  sentences, each typed at its pause (13.0 s, 22.7 s), the last one at the stop, 100 ms after it.
+- Pierre in Herdr (2026-11-28, before sentences were typed as they end): updates smooth, no
+  flicker, no duplicates; GNOME's input source indicator does not change while dictating.
 
 ## App test matrix
 

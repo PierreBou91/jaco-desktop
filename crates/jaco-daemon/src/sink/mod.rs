@@ -30,8 +30,10 @@ impl std::error::Error for Refused {}
 pub trait LiveText: Send + Sync {
     /// Shows `text` as provisional text (underlined, replaced by the next call); "" clears it.
     fn show(&self, text: &str);
-    /// Clears the provisional text and types `text` as one insertion; returns where it went
-    /// (for logs), or an error, possibly a [`Refused`]. The field is then let go.
+    /// Clears the provisional text and types `text` now; the dictation goes on.
+    fn commit(&self, text: &str) -> anyhow::Result<()>;
+    /// Clears the provisional text and types `text` (may be empty) as one insertion; returns where
+    /// it went (for logs), or an error, possibly a [`Refused`]. The field is then let go.
     fn finish(&self, text: &str) -> anyhow::Result<String>;
     /// Clears the provisional text and lets the field go, typing nothing.
     fn cancel(&self);
