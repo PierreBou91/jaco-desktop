@@ -92,3 +92,14 @@ Pierre's choice (option A) after Herdr showed a long provisional text running of
 the sentence being spoken stays provisional, finished sentences are typed at once, their final
 full stop held until the next sentence shows whether it continues. Rejected: live text off in
 terminals only (Herdr does not identify as one), and keeping the whole dictation provisional.
+
+## 2026-11-28: step C groundwork (before the window)
+
+- The model catalog carries each downloadable model's pinned source (Hugging Face repo, commit,
+  files with size and SHA-256) and its measured accuracy and speed; `jaco fetch` downloads into
+  `.part` files, hashed as they arrive, renamed only once size and hash match.
+  `scripts/fetch-models.sh` wraps it: the pins live in one place.
+- D-Bus `Reload()`: the daemon ends cleanly (input method kept) and starts again in the same
+  process with the settings file as it is (after a dictation in progress, if any).
+- Settings are changed with `toml_edit`, keeping comments; a change that would not read back as
+  settings is refused before writing.

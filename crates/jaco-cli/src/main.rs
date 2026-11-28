@@ -20,6 +20,14 @@ struct Cli {
 enum Command {
     /// List the known models and whether they are on disk.
     Models,
+    /// Download a model (pinned by commit, each file checked by size and SHA-256).
+    Fetch {
+        /// Model id (see `jaco models`); default: the default model.
+        #[arg(default_value = "parakeet-v3-fp32")]
+        model: String,
+        #[arg(long, default_value_os_t = jaco_core::default_models_dir())]
+        models_dir: PathBuf,
+    },
     /// Transcribe WAV files. A `.txt` next to a WAV is taken as its reference and gives a WER.
     Transcribe {
         #[command(flatten)]
@@ -98,9 +106,29 @@ fn main() -> Result<()> {
         Command::Models => {
             let dir = jaco_core::default_models_dir();
             for m in models::CATALOG {
-                let present = if dir.join(m.dir).is_dir() { "on disk" } else { "missing" };
-                println!("{:<18} {:<34} {present}", m.id, m.name);
+                let state = if jaco_core::download::on_disk(m, &dir) {
+                    "on disk".to_string()
+                } else if let Some(src) = &m.source {
+                    format!("missing, `jaco fetch {}` ({:.1} GB, {})", m.id, src.size() as f64 / 1e9, src.license)
+                } else {
+                    "missing".to_string()
+                };
+                println!("{:<18} {:<34} {state}", m.id, m.name);
             }
+            Ok(())
+        }
+        Command::Fetch { model, models_dir } => {
+            let spec = models::find(&model)?;
+            let cancel = std::sync::atomic::AtomicBool::new(false);
+            let mut last = 0;
+            jaco_core::download::fetch(spec, &models_dir, &cancel, &mut |done, total| {
+                let pct = done * 100 / total.max(1);
+                if pct != last || done == total {
+                    last = pct;
+                    eprint!("\r{}: {pct:3} % of {:.2} GB", spec.id, total as f64 / 1e9);
+                }
+            })?;
+            eprintln!("\n{} is on disk and checked", spec.id);
             Ok(())
         }
         Command::Transcribe { engine, files } => transcribe(engine, files),
@@ -124,7 +152,14 @@ fn main() -> Result<()> {
                 PathBuf::from(home).join(".local/share/jaco/recordings")
             });
             let live_text = c.live_text && !no_live_text;
-            jaco_daemon::run(move || load(&engine), jaco_daemon::Options { sounds: !no_sounds, save_audio, live_text })
+            let exit = jaco_daemon::run(move || load(&engine), jaco_daemon::Options { sounds: !no_sounds, save_audio, live_text })?;
+            if exit == jaco_daemon::Exit::Reload {
+                // The same program again, same options, same process (a service stays the same unit).
+                use std::os::unix::process::CommandExt;
+                let err = std::process::Command::new(std::env::current_exe()?).args(std::env::args_os().skip(1)).exec();
+                return Err(err.into());
+            }
+            Ok(())
         }
     }
 }

@@ -42,7 +42,15 @@ type Dictation = (Session, Option<Arc<dyn LiveText>>, PreviewSlot);
 
 /// Runs the daemon. `load` builds the model; it runs in the background while the daemon already
 /// answers, so a dictation started during the load is recorded and typed once the model is ready.
-pub fn run<F>(load: F, options: Options) -> Result<()>
+/// How the daemon ended.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Exit {
+    Quit,
+    /// Asked to start again with the settings as they are now.
+    Reload,
+}
+
+pub fn run<F>(load: F, options: Options) -> Result<Exit>
 where
     F: FnOnce() -> Result<Transcriber> + Send + 'static,
 {
@@ -83,6 +91,8 @@ where
 
     let mut last_toggle: Option<Instant> = None;
     let mut session: Option<Dictation> = None;
+    let mut exit = Exit::Quit;
+    let mut reload_after = false;
     // While Some, the state is "error" until that moment.
     let mut error_until: Option<Instant> = None;
 
@@ -115,6 +125,15 @@ where
         let at = match event {
             Event::Toggle(at) => at,
             Event::Quit => break,
+            Event::Reload => {
+                if session.is_some() {
+                    log("reload asked during a dictation: after it");
+                    reload_after = true;
+                    continue;
+                }
+                exit = Exit::Reload;
+                break;
+            }
             Event::Loaded(Ok(what)) => {
                 log(&format!("ready: {what}"));
                 if session.is_none() && error_until.is_none() {
@@ -182,6 +201,10 @@ where
                     Ok(()) => control.set_state(rest(), ""),
                     Err(message) => fail(message, &mut error_until),
                 }
+                if reload_after {
+                    exit = Exit::Reload;
+                    break;
+                }
             }
         }
     }
@@ -192,10 +215,10 @@ where
         }
         let _ = s.finish();
     }
-    log("quitting");
+    log(if exit == Exit::Reload { "starting again with the new settings" } else { "quitting" });
     drop(control);
     sink.shutdown();
-    Ok(())
+    Ok(exit)
 }
 
 fn describe(t: &Transcriber) -> String {

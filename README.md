@@ -19,7 +19,7 @@ See `docs/plan-phase1.md` and `docs/plan-step3.md`; what was measured and decide
 | `gnome-extension/` | The top bar microphone button (GNOME Shell extension). |
 | `scripts/gnome-extension.sh` | Installs or removes that extension. |
 | `scripts/nested-shell.sh` | Tries the extension in a nested GNOME window (needs `mutter-dev-bin`). |
-| `scripts/fetch-models.sh` | Downloads the heavier GPU models, pinned by commit and SHA-256. |
+| `scripts/fetch-models.sh` | Downloads models (wraps `jaco fetch`), pinned by commit and SHA-256. |
 | `scripts/bench.sh` | Compares models on the FLEURS test clips (WER and speed). |
 | `scripts/compare.sh` | Replays one of your recordings through several models. |
 | `assets/`, `third_party/` | Silero VAD (built into the binary) and its licence. |
@@ -49,9 +49,13 @@ first: the crate copies its libraries next to the binary only when it rebuilds.
 Models are sherpa-onnx packages in `~/models/stt` (or `$JACO_MODELS_DIR`):
 
 ```sh
-./scripts/fetch-models.sh                     # the default, Parakeet v3 fp32 (2.5 GB, for the GPU)
-./scripts/fetch-models.sh parakeet-v3-int8    # the phone's model (640 MB, for the CPU)
+./target/release/jaco fetch                   # the default, Parakeet v3 fp32 (2.5 GB, for the GPU)
+./target/release/jaco fetch parakeet-v3       # the phone's model (640 MB, int8, for the CPU)
+./target/release/jaco models                  # all models, what is on disk, what can be fetched
 ```
+
+Each download is pinned by commit, every file checked by size and SHA-256
+(`crates/jaco-core/src/models.rs`); `scripts/fetch-models.sh` does the same.
 
 ```sh
 ./target/release/jaco models                                  # what is known and on disk

@@ -94,6 +94,39 @@ impl Config {
     }
 }
 
+/// A value for [`set`].
+pub enum Setting<'a> {
+    Text(&'a str),
+    Flag(bool),
+}
+
+/// Changes one setting in the file, keeping everything else in it (comments, order, other values).
+/// A setting missing from the file is added at its end.
+pub fn set(path: &Path, key: &str, value: Setting) -> Result<()> {
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let mut doc: toml_edit::DocumentMut = text.parse().with_context(|| format!("in {}", path.display()))?;
+    let v = match value {
+        Setting::Text(t) => toml_edit::value(t),
+        Setting::Flag(b) => toml_edit::value(b),
+    };
+    match doc.get_mut(key).and_then(|item| item.as_value_mut()) {
+        // Keep the comment written after the value on the same line, if any.
+        Some(old) => {
+            let decor = old.decor().clone();
+            *old = v.into_value().expect("a plain value");
+            *old.decor_mut() = decor;
+        }
+        None => doc[key] = v,
+    }
+    // Check the result still reads as settings before writing it.
+    let new = doc.to_string();
+    toml::from_str::<Config>(&new).with_context(|| format!("{key} would make the settings unreadable"))?;
+    let tmp = path.with_extension("toml.tmp");
+    std::fs::write(&tmp, new)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -106,6 +139,22 @@ mod tests {
             (c.model, c.provider, c.language, c.threads, c.sounds, c.save_audio, c.live_text),
             (d.model, d.provider, d.language, d.threads, d.sounds, d.save_audio, d.live_text)
         );
+    }
+
+    #[test]
+    fn set_keeps_comments_and_other_values() {
+        let dir = std::env::temp_dir().join(format!("jaco-config-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(&path, TEMPLATE).unwrap();
+        set(&path, "model", Setting::Text("whisper-large-v3")).unwrap();
+        set(&path, "live_text", Setting::Flag(false)).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("# Which model types your dictation."));
+        let c: Config = toml::from_str(&text).unwrap();
+        assert_eq!((c.model.as_str(), c.live_text, c.sounds), ("whisper-large-v3", false, true));
+        assert!(set(&path, "sounds", Setting::Text("loud")).is_err()); // would not read as a flag
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

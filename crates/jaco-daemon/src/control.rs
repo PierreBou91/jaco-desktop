@@ -2,6 +2,7 @@
 //!
 //! - `Toggle()`: start or stop a dictation. A GNOME custom shortcut calls it with
 //!   `gdbus call --session --dest dev.pbou.Jaco --object-path /dev/pbou/Jaco --method dev.pbou.Jaco.Toggle`.
+//! - `Reload()`: start again with the settings file as it is now.
 //! - `TypeText(s)`: deliver this text as if it had been dictated (testing, e.g. accents per app).
 //! - `State` property ("loading", "idle", "recording", "transcribing", "error"), with change signals, for the
 //!   top bar button. "error" lasts 5 seconds; `LastMessage` then says what went wrong.
@@ -26,6 +27,8 @@ pub enum Event {
     TypeText(String),
     /// Ctrl+C or SIGTERM: leave cleanly.
     Quit,
+    /// The settings changed: leave cleanly and start again with them.
+    Reload,
 }
 
 struct Control {
@@ -38,6 +41,11 @@ struct Control {
 impl Control {
     fn toggle(&self) {
         let _ = self.events.send(Event::Toggle(Instant::now()));
+    }
+
+    /// Starts the daemon again with the current settings (after the settings window changed them).
+    fn reload(&self) {
+        let _ = self.events.send(Event::Reload);
     }
 
     fn type_text(&self, text: String) {

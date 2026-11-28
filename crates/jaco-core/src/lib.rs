@@ -3,6 +3,7 @@
 pub mod audio;
 pub mod config;
 pub mod cues;
+pub mod download;
 pub mod engine;
 pub mod gpu;
 pub mod models;
