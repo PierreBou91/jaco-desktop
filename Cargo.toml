@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/jaco-core", "crates/jaco-daemon", "crates/jaco-cli"]
+members = ["crates/jaco-core", "crates/jaco-daemon", "crates/jaco-cli", "crates/jaco-settings"]
 
 [workspace.package]
 version = "0.1.0"

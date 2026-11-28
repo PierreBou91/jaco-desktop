@@ -1,6 +1,7 @@
 # Step C plan: a settings window
 
-Status: approved on 2026-11-28 with the recommended answers to Q1 to Q5.
+Status: approved on 2026-11-28 with the recommended answers to Q1 to Q5. Built the same day (see
+`decisions.md`; the top bar button opens the window on right click, without a menu).
 
 A real window instead of editing `~/.config/jaco/config.toml`, in Jaco's look (dark, orange
 `#FF8A4C` on `#131211`, Inter), English and French.

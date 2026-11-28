@@ -23,6 +23,8 @@ pub struct Config {
     pub save_audio: bool,
     /// Show the words in the field while speaking (underlined until the stop).
     pub live_text: bool,
+    /// The settings window's language: "auto" (the system's), "en" or "fr".
+    pub ui_language: String,
 }
 
 impl Default for Config {
@@ -35,6 +37,7 @@ impl Default for Config {
             sounds: true,
             save_audio: false,
             live_text: true,
+            ui_language: "auto".into(),
         }
     }
 }
@@ -136,8 +139,8 @@ mod tests {
         let c: Config = toml::from_str(TEMPLATE).unwrap();
         let d = Config::default();
         assert_eq!(
-            (c.model, c.provider, c.language, c.threads, c.sounds, c.save_audio, c.live_text),
-            (d.model, d.provider, d.language, d.threads, d.sounds, d.save_audio, d.live_text)
+            (c.model, c.provider, c.language, c.threads, c.sounds, c.save_audio, c.live_text, c.ui_language),
+            (d.model, d.provider, d.language, d.threads, d.sounds, d.save_audio, d.live_text, d.ui_language)
         );
     }
 

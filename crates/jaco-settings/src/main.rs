@@ -1,0 +1,531 @@
+//! Jaco's settings window: one page, changes apply at once (written to config.toml, then the daemon
+//! reloads). Plan: docs/plan-step-c.md.
+
+mod daemon;
+mod shortcut;
+mod strings;
+
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use gpui_kit::component::button::*;
+use gpui_kit::component::progress::Progress;
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::{
+    ActiveTheme, Disableable, Selectable, Sizable, Theme, ThemeMode, TitleBar, window_border, window_corner_radii,
+};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use jaco_core::config::{self, Config, Setting};
+use jaco_core::models::{self, Languages, ModelSpec};
+
+use daemon::{DaemonState, Watcher};
+use strings::Strings;
+
+const ORANGE: u32 = 0xFF8A4C;
+const BACKGROUND: u32 = 0x131211;
+const SURFACE: u32 = 0x201E1C;
+const TEXT: u32 = 0xECE7E2;
+const MUTED: u32 = 0xBDB5AD;
+const OUTLINE: u32 = 0x45403B;
+const ERROR: u32 = 0xFFB4AB;
+
+/// An element id made of a prefix and a model id.
+fn eid(prefix: &str, id: &str) -> ElementId {
+    ElementId::Name(format!("{prefix}-{id}").into())
+}
+
+#[derive(Clone)]
+enum Download {
+    Running { done: u64, total: u64, cancel: Arc<AtomicBool> },
+    Failed(String),
+}
+
+struct SettingsView {
+    config_path: PathBuf,
+    config: Config,
+    models_dir: PathBuf,
+    /// This build can run on the GPU (the CUDA provider sits next to the binary).
+    gpu_build: bool,
+    watcher: Watcher,
+    downloads: Arc<Mutex<HashMap<&'static str, Download>>>,
+    shortcut: Option<String>,
+    capturing: bool,
+    capture_hint: bool,
+    focus: FocusHandle,
+    notice: Option<(String, Instant)>,
+    /// Set when a second launch asks this window to come forward.
+    raise: &'static AtomicBool,
+}
+
+impl SettingsView {
+    fn new(raise: &'static AtomicBool, cx: &mut Context<Self>) -> Self {
+        let config_path = config::default_path();
+        let config = Config::load_or_create(&config_path).unwrap_or_default();
+        let gpu_build = std::env::current_exe()
+            .ok()
+            .and_then(|e| e.parent().map(|d| d.join("libonnxruntime_providers_cuda.so").exists()))
+            .unwrap_or(false);
+        // Redraw a few times a second: the daemon's state and download progress change on their own.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(300)).await;
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        Self {
+            config_path,
+            config,
+            models_dir: jaco_core::default_models_dir(),
+            gpu_build,
+            watcher: Watcher::start(),
+            downloads: Default::default(),
+            shortcut: shortcut::current(),
+            capturing: false,
+            capture_hint: false,
+            focus: cx.focus_handle(),
+            notice: None,
+            raise,
+        }
+    }
+
+    fn t(&self) -> &'static Strings {
+        strings::for_setting(&self.config.ui_language)
+    }
+
+    /// Writes one setting, reads the file back, and has the daemon start again with it.
+    fn apply(&mut self, key: &str, value: Setting, reload: bool) {
+        match config::set(&self.config_path, key, value) {
+            Ok(()) => {
+                if let Ok(c) = Config::load_or_create(&self.config_path) {
+                    self.config = c;
+                }
+                if reload {
+                    daemon::reload();
+                    self.notice = Some((self.t().applied.to_string(), Instant::now()));
+                }
+            }
+            Err(e) => self.notice = Some((format!("{e:#}"), Instant::now())),
+        }
+    }
+
+    fn choose_model(&mut self, spec: &'static ModelSpec) {
+        // A model that must be told the language: start with the window's language.
+        if let Languages::Choose(_) = spec.languages
+            && self.config.language == "auto"
+        {
+            let lang = if std::ptr::eq(self.t(), &strings::FR) { "fr" } else { "en" };
+            let _ = config::set(&self.config_path, "language", Setting::Text(lang));
+        }
+        self.apply("model", Setting::Text(spec.id), true);
+    }
+
+    fn start_download(&mut self, spec: &'static ModelSpec) {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let total = spec.source.as_ref().map(|s| s.size()).unwrap_or(0);
+        let downloads = self.downloads.clone();
+        downloads.lock().unwrap().insert(spec.id, Download::Running { done: 0, total, cancel: cancel.clone() });
+        let dir = self.models_dir.clone();
+        std::thread::spawn(move || {
+            let progress_to = downloads.clone();
+            let flag = cancel.clone();
+            let result = jaco_core::download::fetch(spec, &dir, &cancel, &mut |done, total| {
+                progress_to
+                    .lock()
+                    .unwrap()
+                    .insert(spec.id, Download::Running { done, total, cancel: flag.clone() });
+            });
+            let mut d = downloads.lock().unwrap();
+            match result {
+                Ok(()) => {
+                    d.remove(spec.id);
+                }
+                Err(_) if cancel.load(Ordering::Relaxed) => {
+                    d.remove(spec.id);
+                }
+                Err(e) => {
+                    d.insert(spec.id, Download::Failed(format!("{e:#}")));
+                }
+            }
+        });
+    }
+
+    fn on_key(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.capturing {
+            return;
+        }
+        let k = &ev.keystroke;
+        if k.key == "escape" {
+            self.capturing = false;
+            cx.notify();
+            return;
+        }
+        if ["shift", "control", "alt", "super", "platform", "function"].contains(&k.key.as_str()) {
+            return; // a modifier alone: wait for the key
+        }
+        let m = &k.modifiers;
+        if !(m.platform || m.control || m.alt) {
+            self.capture_hint = true;
+            cx.notify();
+            return;
+        }
+        let mut accel = String::new();
+        for (on, name) in [(m.platform, "<Super>"), (m.control, "<Primary>"), (m.alt, "<Alt>"), (m.shift, "<Shift>")] {
+            if on {
+                accel.push_str(name);
+            }
+        }
+        let key = if k.key.len() > 1 && k.key.starts_with('f') && k.key[1..].chars().all(|c| c.is_ascii_digit()) {
+            k.key.to_uppercase()
+        } else {
+            k.key.clone()
+        };
+        accel.push_str(&key);
+        match shortcut::set(&accel) {
+            Ok(()) => self.shortcut = Some(accel),
+            Err(e) => self.notice = Some((format!("{e:#}"), Instant::now())),
+        }
+        self.capturing = false;
+        self.capture_hint = false;
+        cx.notify();
+    }
+
+    fn header(&self) -> impl IntoElement {
+        let t = self.t();
+        let (label, color) = match self.watcher.get() {
+            DaemonState::NotRunning => (t.not_running.to_string(), MUTED),
+            DaemonState::Running { state, message } => match state.as_str() {
+                "loading" => (t.loading.to_string(), MUTED),
+                "recording" => (t.listening.to_string(), ORANGE),
+                "transcribing" => (t.transcribing.to_string(), ORANGE),
+                "error" => (format!("{}: {message}", t.error), ERROR),
+                _ => (t.ready.to_string(), TEXT),
+            },
+        };
+        TitleBar::new().child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .flex_1()
+                .pr_4()
+                .child(div().font_weight(FontWeight::SEMIBOLD).child("Jaco"))
+                .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .text_color(rgb(color))
+                    .child(div().size_2().rounded_full().bg(rgb(color)))
+                    .child(label),
+            ),
+        )
+    }
+
+    fn model_row(&self, spec: &'static ModelSpec, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.t();
+        let selected = self.config.model == spec.id;
+        let on_disk = jaco_core::download::on_disk(spec, &self.models_dir);
+        let m = spec.measured.expect("only measured models are listed");
+        let download = self.downloads.lock().unwrap().get(spec.id).cloned();
+        let right: AnyElement = match download {
+            Some(Download::Running { done, total, cancel }) => div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(div().text_sm().text_color(rgb(MUTED)).child(format!("{} {} %", t.downloading, done * 100 / total.max(1))))
+                .child(div().w_24().child(Progress::new(eid("p", spec.id)).value(done as f32 * 100.0 / total.max(1) as f32)))
+                .child(
+                    Button::new(eid("cancel", spec.id))
+                        .label(t.cancel)
+                        .ghost()
+                        .small()
+                        .on_click(move |_, _, _| cancel.store(true, Ordering::Relaxed)),
+                )
+                .into_any_element(),
+            Some(Download::Failed(e)) => div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(div().text_color(rgb(ERROR)).text_sm().child(t.download_failed.to_string()).id(eid("f", spec.id)).tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(e.clone()).build(w, cx)))
+                .child(
+                    Button::new(eid("retry", spec.id))
+                        .label(t.download)
+                        .outline()
+                        .small()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.start_download(spec);
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
+            None if on_disk => div().text_sm().text_color(rgb(MUTED)).child(t.on_disk).into_any_element(),
+            None => {
+                let gb = spec.source.as_ref().map(|s| s.size() as f64 / 1e9).unwrap_or(0.0);
+                Button::new(eid("get", spec.id))
+                    .label(format!("{} {gb:.1} GB", t.download))
+                    .outline()
+                    .small()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.start_download(spec);
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            }
+        };
+        let row = div()
+            .id(eid("model", spec.id))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_3()
+            .px_3()
+            .py_2()
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(if selected { ORANGE } else { OUTLINE }))
+            .when(on_disk && !selected, |d| {
+                d.cursor_pointer().hover(|s| s.bg(rgb(SURFACE))).on_click(cx.listener(move |this, _, _, cx| {
+                    this.choose_model(spec);
+                    cx.notify();
+                }))
+            })
+            .child(
+                div()
+                    .size_3()
+                    .rounded_full()
+                    .border_2()
+                    .border_color(rgb(if selected { ORANGE } else { MUTED }))
+                    .when(selected, |d| d.bg(rgb(ORANGE))),
+            )
+            .child(div().flex_1().child(spec.name))
+            .child(div().w_12().text_sm().text_color(rgb(MUTED)).child(if m.gpu { "GPU" } else { "CPU" }))
+            .child(div().w_24().text_sm().child(format!("{:.1} {}", m.wer_percent, t.errors_suffix)))
+            .child(div().w_24().text_sm().child(format!("{:.1} {}", m.seconds_per_10s, t.per_10s_suffix)))
+            .child(div().w_64().flex().justify_end().child(right));
+        row.opacity(if on_disk || selected { 1.0 } else { 0.85 }).into_any_element()
+    }
+
+    fn setting_row(&self, title: &str, about: Option<&str>, control: impl IntoElement) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .py_2()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(title.to_string())
+                    .when_some(about, |d, a| d.child(div().text_sm().text_color(rgb(MUTED)).child(a.to_string()))),
+            )
+            .child(control)
+    }
+
+    fn section(title: &str) -> impl IntoElement {
+        div().pt_4().pb_1().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(rgb(MUTED)).child(title.to_uppercase())
+    }
+}
+
+impl Render for SettingsView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.t();
+        if self.raise.swap(false, Ordering::Relaxed) {
+            window.activate_window();
+        }
+        if self.notice.as_ref().is_some_and(|(_, at)| at.elapsed() > Duration::from_secs(4)) {
+            self.notice = None;
+        }
+        let spec = models::find(&self.config.model).ok();
+        let rows: Vec<AnyElement> =
+            models::CATALOG.iter().filter(|m| m.measured.is_some()).map(|m| self.model_row(m, cx)).collect();
+
+        // Runs on.
+        let cuda = self.config.provider == "cuda";
+        let runs_on = ButtonGroup::new("provider")
+            .outline()
+            .small()
+            .child(Button::new("cuda").label("GPU").selected(cuda).disabled(!self.gpu_build))
+            .child(Button::new("cpu").label("CPU").selected(!cuda))
+            .on_click(cx.listener(|this, sel: &Vec<usize>, _, cx| {
+                let p = if sel.first() == Some(&0) { "cuda" } else { "cpu" };
+                if this.config.provider != p {
+                    this.apply("provider", Setting::Text(p), true);
+                }
+                cx.notify();
+            }));
+
+        // Language: what the chosen model accepts.
+        let choices: Vec<(&str, &str)> = match spec.map(|s| s.languages) {
+            Some(Languages::Auto) | None => vec![("auto", t.detect)],
+            Some(Languages::ChooseOrAuto) => vec![("auto", t.detect), ("fr", t.french), ("en", t.english)],
+            Some(Languages::Choose(_)) => vec![("fr", t.french), ("en", t.english)],
+        };
+        let codes: Vec<&'static str> = choices.iter().map(|(c, _)| *c).map(|c| match c {
+            "fr" => "fr",
+            "en" => "en",
+            _ => "auto",
+        }).collect();
+        let current_lang = self.config.language.clone();
+        let mut language = ButtonGroup::new("language").outline().small();
+        for (code, label) in &choices {
+            language = language.child(Button::new(*code).label(label.to_string()).selected(current_lang == *code));
+        }
+        let language = language.on_click(cx.listener(move |this, sel: &Vec<usize>, _, cx| {
+            if let Some(code) = sel.first().and_then(|i| codes.get(*i))
+                && this.config.language != *code
+            {
+                this.apply("language", Setting::Text(code), true);
+            }
+            cx.notify();
+        }));
+
+        // Window language.
+        let ui = self.config.ui_language.clone();
+        let window_language = ButtonGroup::new("ui-language")
+            .outline()
+            .small()
+            .child(Button::new("ui-auto").label(t.system).selected(ui == "auto"))
+            .child(Button::new("ui-en").label("English").selected(ui == "en"))
+            .child(Button::new("ui-fr").label("Français").selected(ui == "fr"))
+            .on_click(cx.listener(|this, sel: &Vec<usize>, _, cx| {
+                let v = ["auto", "en", "fr"][sel.first().copied().unwrap_or(0).min(2)];
+                this.apply("ui_language", Setting::Text(v), false);
+                cx.notify();
+            }));
+
+        let switch = |id: &'static str, on: bool, key: &'static str, cx: &mut Context<Self>| {
+            Switch::new(id).checked(on).color(rgb(ORANGE)).on_click(cx.listener(move |this, v: &bool, _, cx| {
+                this.apply(key, Setting::Flag(*v), true);
+                cx.notify();
+            }))
+        };
+        let live = switch("live", self.config.live_text, "live_text", cx);
+        let sounds = switch("sounds", self.config.sounds, "sounds", cx);
+        let keep = switch("keep", self.config.save_audio, "save_audio", cx);
+
+        let shortcut_control = if self.capturing {
+            div()
+                .text_sm()
+                .text_color(rgb(ORANGE))
+                .child(if self.capture_hint { t.needs_modifier } else { t.press_keys })
+                .into_any_element()
+        } else {
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_3()
+                .child(self.shortcut.as_deref().map(shortcut::pretty).unwrap_or_else(|| t.no_shortcut.to_string()))
+                .child(Button::new("change").label(t.change).outline().small().on_click(cx.listener(|this, _, window, cx| {
+                    this.capturing = true;
+                    this.capture_hint = false;
+                    window.focus(&this.focus, cx);
+                    cx.notify();
+                })))
+                .into_any_element()
+        };
+
+        let page = div()
+            .id("page")
+            .flex_1()
+            .overflow_y_scroll()
+            .p_6()
+            .pt_2()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(Self::section(t.model))
+            .child(div().flex().flex_col().gap_2().children(rows))
+            .child(div().text_xs().text_color(rgb(MUTED)).pt_1().child(t.measured_note))
+            .child(self.setting_row(
+                t.runs_on,
+                (!self.gpu_build).then_some(t.no_gpu),
+                runs_on,
+            ))
+            .child(self.setting_row(
+                t.language,
+                matches!(spec.map(|s| s.languages), Some(Languages::Choose(_))).then_some(t.must_be_told),
+                language,
+            ))
+            .child(Self::section(t.dictation))
+            .child(self.setting_row(t.live_text, Some(t.live_text_about), live))
+            .child(self.setting_row(t.sounds, Some(t.sounds_about), sounds))
+            .child(self.setting_row(t.shortcut, None, shortcut_control))
+            .child(self.setting_row(t.keep_recordings, Some(t.keep_recordings_about), keep))
+            .child(div().pt_4().child(self.setting_row(t.window_language, None, window_language)))
+            .when_some(self.notice.as_ref(), |d, (n, _)| d.child(div().pt_2().text_sm().text_color(rgb(ORANGE)).child(n.clone())));
+        // GNOME draws no frame for Wayland apps: the window draws its own border (resizing by its
+        // edges) and title bar (moving, double click to maximise, the window buttons).
+        let radii = window_corner_radii(window, cx);
+        window_border().child(
+            div()
+                .id("root")
+                .track_focus(&self.focus)
+                .on_key_down(cx.listener(Self::on_key))
+                .size_full()
+                .flex()
+                .flex_col()
+                .bg(rgb(BACKGROUND))
+                .text_color(rgb(TEXT))
+                .font_family("Inter")
+                .rounded_tl(radii.top_left)
+                .rounded_tr(radii.top_right)
+                .rounded_bl(radii.bottom_left)
+                .rounded_br(radii.bottom_right)
+                .child(self.header())
+                .child(page),
+        )
+    }
+}
+
+fn main() {
+    let Some(raise) = daemon::single_instance() else {
+        return; // the window is already open: it was asked to come forward
+    };
+    gpui_kit::application().run(move |cx| {
+        gpui_kit::init(cx);
+        let fonts: Vec<Cow<'static, [u8]>> = vec![
+            Cow::Borrowed(include_bytes!("../../../assets/fonts/inter_regular.ttf")),
+            Cow::Borrowed(include_bytes!("../../../assets/fonts/inter_medium.ttf")),
+            Cow::Borrowed(include_bytes!("../../../assets/fonts/inter_semibold.ttf")),
+        ];
+        if let Err(e) = cx.text_system().add_fonts(fonts) {
+            eprintln!("[jaco-settings] cannot load Inter: {e}");
+        }
+        // Jaco's look: dark only, orange accent (the phone app's theme).
+        Theme::change(ThemeMode::Dark, None, cx);
+        {
+            let theme = Theme::global_mut(cx);
+            theme.font_family = "Inter".into();
+            theme.primary = rgb(ORANGE).into();
+            theme.primary_foreground = rgb(0x2A1300).into();
+            theme.background = rgb(BACKGROUND).into();
+            theme.foreground = rgb(TEXT).into();
+            theme.muted_foreground = rgb(MUTED).into();
+            theme.border = rgb(OUTLINE).into();
+        }
+        let bounds = Bounds::centered(None, size(px(820.0), px(720.0)), cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_decorations: Some(WindowDecorations::Client),
+            window_min_size: Some(size(px(640.0), px(480.0))),
+            app_id: Some("dev.pbou.Jaco.Settings".into()),
+            ..TitleBar::window_options()
+        };
+        gpui_kit::open_window(options, cx, |_, cx| cx.new(|cx| SettingsView::new(raise, cx))).expect("failed to open the window");
+        let _ = cx.theme();
+    });
+}

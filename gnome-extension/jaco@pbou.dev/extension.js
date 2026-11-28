@@ -28,7 +28,7 @@ const RED = '#E5484D';
 const LOOKS = {
     absent: {color: null, opacity: 110, pulse: false, tip: 'Jaco is not running'},
     loading: {color: null, opacity: 180, pulse: true, tip: 'Jaco is loading the model: you can already dictate'},
-    idle: {color: null, opacity: 255, pulse: false, tip: 'Jaco: click or Super+Alt+Space to dictate'},
+    idle: {color: null, opacity: 255, pulse: false, tip: 'Jaco: click or Super+Alt+Space to dictate, right click for settings'},
     recording: {color: ORANGE, opacity: 255, pulse: false, tip: 'Jaco is listening: click to stop'},
     transcribing: {color: ORANGE, opacity: 255, pulse: true, tip: 'Jaco is transcribing'},
     error: {color: RED, opacity: 255, pulse: false, tip: null}, // tip: the daemon's message
@@ -120,10 +120,18 @@ class JacoButton extends PanelMenu.Button {
 
     vfunc_event(event) {
         const type = event.type();
-        const primary = type === Clutter.EventType.BUTTON_PRESS &&
-            event.get_button() === Clutter.BUTTON_PRIMARY;
-        if (primary || type === Clutter.EventType.TOUCH_BEGIN) {
+        const button = type === Clutter.EventType.BUTTON_PRESS ? event.get_button() : 0;
+        if (button === Clutter.BUTTON_PRIMARY || type === Clutter.EventType.TOUCH_BEGIN) {
             this._proxy?.ToggleRemote(() => {});
+            return Clutter.EVENT_STOP;
+        }
+        if (button === Clutter.BUTTON_SECONDARY) {
+            // The settings window, through its launcher entry (scripts/desktop-entry.sh).
+            const app = Gio.DesktopAppInfo.new('dev.pbou.Jaco.Settings.desktop');
+            if (app)
+                app.launch([], global.create_app_launch_context(0, -1));
+            else
+                console.warn('Jaco: no dev.pbou.Jaco.Settings.desktop (run scripts/desktop-entry.sh install)');
             return Clutter.EVENT_STOP;
         }
         return Clutter.EVENT_PROPAGATE;

@@ -103,3 +103,19 @@ terminals only (Herdr does not identify as one), and keeping the whole dictation
   process with the settings file as it is (after a dictation in progress, if any).
 - Settings are changed with `toml_edit`, keeping comments; a change that would not read back as
   settings is refused before writing.
+
+## 2026-11-28: step C, the settings window
+
+- `crates/jaco-settings`, GPUI through longbridge's gpui-kit 0.11 (on `gpui-pre` 0.3.14): one page
+  as in `plan-step-c.md`, Jaco's colours and Inter. Choices of two or four options are segmented
+  buttons (the dropdown component is heavy for that); gpui-kit's `Settings` component was not used
+  because it always has a sidebar of pages.
+- GNOME draws no frame around Wayland windows: the window draws its own title bar and border
+  (`TitleBar`, `window_border`), for moving, resizing and the window buttons (Pierre noticed the
+  first version could be neither moved nor resized).
+- Changes apply at once: `config.toml` edited keeping its comments, then D-Bus `Reload`, asked
+  again for up to 10 s if the daemon is restarting from a previous change (otherwise a quick second
+  change could be missed).
+- One window at a time (`dev.pbou.Jaco.Settings` on the session bus; a second launch raises it).
+- Opened from Activities (`scripts/desktop-entry.sh`) and by a right click on the top bar button:
+  directly, rather than through a menu as planned, which would have taken focus for one item.

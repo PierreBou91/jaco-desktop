@@ -14,6 +14,7 @@ See `docs/plan-phase1.md` and `docs/plan-step3.md`; what was measured and decide
 | `crates/jaco-core` | Audio in, sentence cutting (Silero VAD), model catalog, transcription, settings, sounds, WER. No platform-specific code. |
 | `crates/jaco-daemon` | The dictation daemon: D-Bus `Toggle`, records, transcribes, types (IBus). |
 | `crates/jaco-cli` | The `jaco` command, to try and measure models, and run the daemon. |
+| `crates/jaco-settings` | The settings window (GPUI with gpui-kit). |
 | `scripts/fetch-gpu-libs.sh` | Fetches the CUDA build and NVIDIA libraries for the GPU. |
 | `scripts/gnome-shortcut.sh` | Adds or removes the GNOME keyboard shortcut. |
 | `gnome-extension/` | The top bar microphone button (GNOME Shell extension). |
@@ -22,7 +23,7 @@ See `docs/plan-phase1.md` and `docs/plan-step3.md`; what was measured and decide
 | `scripts/fetch-models.sh` | Downloads models (wraps `jaco fetch`), pinned by commit and SHA-256. |
 | `scripts/bench.sh` | Compares models on the FLEURS test clips (WER and speed). |
 | `scripts/compare.sh` | Replays one of your recordings through several models. |
-| `assets/`, `third_party/` | Silero VAD (built into the binary) and its licence. |
+| `assets/`, `third_party/` | Silero VAD (built into the daemon), the Inter font (built into the window), their licences. |
 | `docs/` | Plans, decisions, measurements, desktop integration notes, backlog. |
 
 ## Build
@@ -115,6 +116,20 @@ sleep 3; gdbus call --session --dest dev.pbou.Jaco --object-path /dev/pbou/Jaco 
 
 How it works and what was tested: `docs/desktop-integration.md`.
 
+## Settings window
+
+```sh
+./scripts/desktop-entry.sh install            # once: "Jaco" in Activities opens it
+./target/release/jaco-settings                # or directly
+```
+
+One page: the model (measured errors and speed, download for those not on this computer), GPU or
+CPU, language, live text, sounds, the shortcut, keeping recordings, and the window's language
+(English or French, the system's by default). Changes apply at once: written to the settings file,
+then the daemon starts again with them. A right click on the top bar button opens it too (after a
+login, once the extension is updated). Building it needs `libxkbcommon-dev libxkbcommon-x11-dev
+libfontconfig-dev libfreetype-dev libx11-xcb-dev`.
+
 ## Licences
 
 Copyright 2026 Pierre Bouriat. The code of this repository is under the [Apache License 2.0](LICENSE): use,
@@ -126,10 +141,12 @@ Third-party files committed here keep their own licences (texts in `third_party/
 | Files | Origin | Licence |
 |---|---|---|
 | `assets/vad/silero_vad.onnx` | Silero VAD, Silero Team (the phone app's file) | MIT (`Silero-VAD-MIT.txt`) |
+| `assets/fonts/inter_*.ttf` | Inter, Rasmus Andersson (the phone app's files) | SIL Open Font License 1.1 (`Inter-OFL.txt`) |
 
 Dependencies fetched at build time keep their own licences:
 sherpa-onnx (Apache 2.0), ONNX Runtime inside it (MIT), and Rust crates under MIT, Apache 2.0 or ISC
-(cpal, zbus, clap, anyhow, ctrlc, libloading, serde, toml). `scripts/fetch-gpu-libs.sh` downloads NVIDIA's CUDA and
+(cpal, zbus, clap, anyhow, ctrlc, libloading, serde, toml, toml_edit, ureq, sha2), and GPUI with
+longbridge's gpui-kit for the window (Apache 2.0). `scripts/fetch-gpu-libs.sh` downloads NVIDIA's CUDA and
 cuDNN libraries to your own machine; they are under NVIDIA's licence terms and are not redistributed
 here. Models are not in this repository; each keeps its own licence (the default, NVIDIA Parakeet v3:
 CC-BY-4.0). The FLEURS test clips (Google, CC-BY-4.0) are downloaded, not committed.
