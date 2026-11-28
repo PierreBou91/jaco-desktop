@@ -1,0 +1,16 @@
+[package]
+name = "jaco-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "jaco"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+jaco-core = { path = "../jaco-core" }
+jaco-daemon = { path = "../jaco-daemon" }
+

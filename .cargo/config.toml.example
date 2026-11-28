@@ -1,0 +1,5 @@
+# Copy to .cargo/config.toml (not committed: the path is machine-specific) to build against the
+# sherpa-onnx CUDA build fetched by scripts/fetch-gpu-libs.sh. Without it, cargo builds the CPU-only
+# libraries, and `--provider cuda` stops with an error.
+[env]
+SHERPA_ONNX_LIB_DIR = "/home/YOU/.local/share/jaco/gpu-libs/lib"

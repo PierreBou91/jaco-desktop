@@ -1,0 +1,20 @@
+[workspace]
+resolver = "3"
+members = ["crates/jaco-core", "crates/jaco-daemon", "crates/jaco-cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/PierreBou91/jaco-desktop"
+
+[workspace.dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+cpal = "0.16"
+# Always the shared build: by default the crate downloads the CPU one; SHERPA_ONNX_LIB_DIR points it
+# at the CUDA one instead (scripts/fetch-gpu-libs.sh). Same code, provider chosen at runtime.
+sherpa-onnx = { version = "=2.0.3", default-features = false, features = ["shared"] }
+
+[profile.release]
+debug = 1

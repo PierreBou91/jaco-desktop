@@ -1,0 +1,154 @@
+//! `jaco`: try and measure speech-to-text models from the terminal.
+
+use std::io::BufRead;
+use std::path::PathBuf;
+use std::time::Instant;
+
+use anyhow::Result;
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use jaco_core::engine::{EngineOptions, Provider, Transcriber};
+use jaco_core::{SAMPLE_RATE, audio, models, wer};
+
+#[derive(Parser)]
+#[command(name = "jaco", about = "Offline speech to text, desktop prototype")]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// List the known models and whether they are on disk.
+    Models,
+    /// Transcribe WAV files. A `.txt` next to a WAV is taken as its reference and gives a WER.
+    Transcribe {
+        #[command(flatten)]
+        engine: EngineArgs,
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+    },
+    /// Record from the microphone until Enter, then transcribe.
+    Listen {
+        #[command(flatten)]
+        engine: EngineArgs,
+    },
+    /// Run the dictation daemon: keep the model loaded and type into the focused field on each
+    /// D-Bus Toggle (bound to a keyboard shortcut).
+    Daemon {
+        #[command(flatten)]
+        engine: EngineArgs,
+    },
+}
+
+#[derive(Args)]
+struct EngineArgs {
+    /// Model id (see `jaco models`).
+    #[arg(short, long, default_value = "parakeet-v3")]
+    model: String,
+    #[arg(short, long, value_enum, default_value_t = ProviderArg::Cpu)]
+    provider: ProviderArg,
+    /// CPU threads for ONNX Runtime.
+    #[arg(short, long, default_value_t = 8)]
+    threads: i32,
+    /// "auto" or an ISO code (fr, en...). Canary and Cohere need one.
+    #[arg(short, long, default_value = "auto")]
+    lang: String,
+    /// Show sherpa-onnx and ONNX Runtime logs.
+    #[arg(long)]
+    debug: bool,
+    /// Folder holding the model packages.
+    #[arg(long, default_value_os_t = jaco_core::default_models_dir())]
+    models_dir: PathBuf,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum ProviderArg {
+    Cpu,
+    Cuda,
+}
+
+fn main() -> Result<()> {
+    match Cli::parse().command {
+        Command::Models => {
+            let dir = jaco_core::default_models_dir();
+            for m in models::CATALOG {
+                let present = if dir.join(m.dir).is_dir() { "on disk" } else { "missing" };
+                println!("{:<18} {:<34} {present}", m.id, m.name);
+            }
+            Ok(())
+        }
+        Command::Transcribe { engine, files } => transcribe(engine, files),
+        Command::Listen { engine } => listen(engine),
+        Command::Daemon { engine } => jaco_daemon::run(load(&engine)?),
+    }
+}
+
+fn load(a: &EngineArgs) -> Result<Transcriber> {
+    let spec = models::find(&a.model)?;
+    let provider = match a.provider {
+        ProviderArg::Cpu => Provider::Cpu,
+        ProviderArg::Cuda => Provider::Cuda,
+    };
+    let options = EngineOptions { provider, threads: a.threads, language: a.lang.clone(), debug: a.debug };
+    eprintln!("loading {} on {} ({} threads)...", spec.name, provider.as_str(), a.threads);
+    let t = Transcriber::load(spec, &a.models_dir, options)?;
+    eprintln!("loaded in {:.2} s", t.load_time.as_secs_f64());
+
+    // The first run pays one-off costs (memory arenas, GPU kernel choice): time it apart.
+    let start = Instant::now();
+    t.transcribe(&vec![0.0; SAMPLE_RATE as usize]);
+    eprintln!("warm-up (1 s of silence) in {:.2} s", start.elapsed().as_secs_f64());
+    Ok(t)
+}
+
+fn transcribe(a: EngineArgs, files: Vec<PathBuf>) -> Result<()> {
+    let t = load(&a)?;
+    let (mut audio_s, mut work_s, mut total) = (0.0, 0.0, wer::Score::default());
+    let mut scored = 0;
+    for f in &files {
+        let samples = audio::read_wav(f)?;
+        let secs = samples.len() as f64 / SAMPLE_RATE as f64;
+        let start = Instant::now();
+        let text = t.transcribe(&samples);
+        let took = start.elapsed().as_secs_f64();
+        audio_s += secs;
+        work_s += took;
+
+        let name = f.file_name().unwrap_or_default().to_string_lossy();
+        let mut line = format!("{name}: {secs:.1} s audio, {took:.3} s, RTF {:.3}", took / secs);
+        if let Ok(reference) = std::fs::read_to_string(f.with_extension("txt")) {
+            let s = wer::score(&reference, &text);
+            total = total + s;
+            scored += 1;
+            line += &format!(", WER {:.1} %", s.percent());
+        }
+        println!("{line}\n  {text}");
+    }
+    if files.len() > 1 {
+        print!("\nTOTAL {} files, {audio_s:.1} s audio, {work_s:.2} s, RTF {:.3}", files.len(), work_s / audio_s);
+        if scored > 0 {
+            print!(", WER {:.1} % ({} errors / {} words)", total.percent(), total.errors, total.words);
+        }
+        println!();
+    }
+    Ok(())
+}
+
+fn listen(a: EngineArgs) -> Result<()> {
+    let t = load(&a)?;
+    let rec = audio::Recorder::start()?;
+    eprintln!("recording from {:?}: speak, then press Enter", rec.device_name);
+    let mut line = String::new();
+    std::io::stdin().lock().read_line(&mut line)?;
+    let samples = rec.stop()?;
+    let secs = samples.len() as f64 / SAMPLE_RATE as f64;
+    if secs < 0.1 {
+        anyhow::bail!("nothing was recorded ({secs:.2} s of audio)");
+    }
+    let start = Instant::now();
+    let text = t.transcribe(&samples);
+    let took = start.elapsed().as_secs_f64();
+    eprintln!("{secs:.1} s audio, transcribed in {took:.3} s (RTF {:.3})", took / secs);
+    println!("{text}");
+    Ok(())
+}

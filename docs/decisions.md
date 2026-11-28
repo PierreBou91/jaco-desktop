@@ -1,0 +1,51 @@
+# Decisions
+
+Short, dated, with the reason. Newest last.
+
+## 2026-11-28: phase 1 plan
+
+Approved as written in `docs/plan-phase1.md`, with: D-Bus name `dev.pbou.Jaco`, shortcut
+`Super+Alt+Space` (`Super+Space` already switches keyboard layouts), GPU libraries in a local folder.
+
+## 2026-11-28: sherpa-onnx linked as a shared library, CPU or CUDA chosen at build time
+
+The `sherpa-onnx` crate either links a static CPU build or a shared build. We always take the shared
+one: without settings the crate downloads the CPU version; with `SHERPA_ONNX_LIB_DIR` (set in the local,
+uncommitted `.cargo/config.toml`) it uses upstream's CUDA 13 build. The provider (`cpu` or `cuda`) is
+then a runtime choice, so one GPU build runs both and the benchmark compares them from the same binary.
+A laptop without an NVIDIA card builds with no settings and gets the CPU version.
+
+## 2026-11-28: CUDA libraries from NVIDIA's redistributable archives, in `~/.local/share/jaco/gpu-libs`
+
+`scripts/fetch-gpu-libs.sh` downloads the CUDA 13.0 runtime, cuBLAS, cuRAND and cuDNN 9, each pinned by
+SHA-256, and keeps only their shared libraries. Nothing is installed system-wide; deleting the folder
+undoes it. About 1.2 GB unpacked (plus 1.75 GB of archives in `dl/`, which can be deleted).
+
+Two traps met, both fixed in the script: NVIDIA's archives contain "stub" libraries (empty
+placeholders for compiling) with the same names as the real ones, and flattening them into one folder
+let a stub cuBLAS replace the real one (CUDA then failed inside ONNX Runtime with a crash, not an error).
+
+## 2026-11-28: Jaco preloads the CUDA libraries, and refuses a silent CPU fallback
+
+ONNX Runtime opens its CUDA provider only when asked, and that library cannot find cuBLAS and cuDNN
+next to our binary (it has no search path of its own). sherpa-onnx then falls back to the CPU with one
+log line. So `jaco-core` loads the CUDA libraries itself before creating a CUDA model, and after
+loading checks that the provider is really in the process; otherwise it stops with an error.
+
+## 2026-11-28: the IBus engine is switched in only around the commit
+
+Jaco makes its engine global after transcribing, commits, and gives the user's engine back (about
+60 ms). Myna switches at the start of a dictation. Ours is simpler and never replaces the user's layout
+while they speak. Costs: password fields are refused at the stop rather than the start, and if focus
+moves mid-dictation the text goes to the newly focused field. Revisit with live (preedit) text, which
+needs the engine during the whole dictation.
+
+## 2026-11-28: zbus 5, not 6
+
+zbus 6 (2026) removed the blocking API and merged zvariant. 5.19 is maintained and is what Myna's notes
+describe. Upgrade when there is a reason.
+
+## 2026-11-28: the daemon is a `jaco daemon` subcommand
+
+`crates/jaco-daemon` is a library; the `jaco` binary runs it. One binary, one set of model options,
+one place where the GPU libraries are found.

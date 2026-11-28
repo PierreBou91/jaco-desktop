@@ -1,0 +1,122 @@
+//! Audio in: the microphone (through cpal, which reaches PipeWire through its ALSA layer) and WAV files.
+//! Everything leaves this module as 16 kHz mono f32 in [-1, 1].
+
+use std::path::Path;
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+
+use anyhow::{Context, Result, anyhow, bail};
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::{SampleFormat, SampleRate, StreamConfig};
+use sherpa_onnx::{LinearResampler, Wave};
+
+use crate::SAMPLE_RATE;
+
+/// Reads a WAV file and returns 16 kHz mono samples.
+pub fn read_wav(path: &Path) -> Result<Vec<f32>> {
+    let name = path.to_str().ok_or_else(|| anyhow!("non UTF-8 path"))?;
+    let wave = Wave::read(name).with_context(|| format!("cannot read {}", path.display()))?;
+    to_16k(wave.samples(), wave.sample_rate() as u32)
+}
+
+fn to_16k(samples: &[f32], rate: u32) -> Result<Vec<f32>> {
+    if rate == SAMPLE_RATE {
+        return Ok(samples.to_vec());
+    }
+    let r = LinearResampler::create(rate as i32, SAMPLE_RATE as i32)
+        .ok_or_else(|| anyhow!("cannot resample from {rate} Hz"))?;
+    Ok(r.resample(samples, true))
+}
+
+/// A microphone recording in progress. The cpal stream lives on its own thread (it cannot move
+/// between threads), so a `Recorder` can be held anywhere.
+pub struct Recorder {
+    samples: Arc<Mutex<Vec<f32>>>,
+    rate: u32,
+    stop: mpsc::Sender<()>,
+    thread: JoinHandle<()>,
+    pub device_name: String,
+}
+
+impl Recorder {
+    /// Starts recording from the default input device.
+    pub fn start() -> Result<Self> {
+        let samples = Arc::new(Mutex::new(Vec::with_capacity(SAMPLE_RATE as usize * 30)));
+        let (ready_tx, ready_rx) = mpsc::channel::<Result<(u32, String)>>();
+        let (stop_tx, stop_rx) = mpsc::channel::<()>();
+        let sink = samples.clone();
+        let thread = std::thread::Builder::new().name("jaco-mic".into()).spawn(move || {
+            match open_stream(sink) {
+                Ok((stream, rate, name)) => {
+                    let _ = ready_tx.send(Ok((rate, name)));
+                    let _ = stop_rx.recv(); // keeps the stream alive until stop (or the Recorder drops)
+                    drop(stream);
+                }
+                Err(e) => {
+                    let _ = ready_tx.send(Err(e));
+                }
+            }
+        })?;
+        let (rate, device_name) = ready_rx.recv().map_err(|_| anyhow!("microphone thread died"))??;
+        Ok(Self { samples, rate, stop: stop_tx, thread, device_name })
+    }
+
+    /// Stops recording and returns everything captured, as 16 kHz mono.
+    pub fn stop(self) -> Result<Vec<f32>> {
+        let _ = self.stop.send(());
+        let _ = self.thread.join();
+        let raw = std::mem::take(&mut *self.samples.lock().unwrap());
+        to_16k(&raw, self.rate)
+    }
+}
+
+/// Opens the default input. Asks for 16 kHz mono when the device offers it (PipeWire resamples
+/// well); otherwise takes the device's default format and downmixes here.
+fn open_stream(sink: Arc<Mutex<Vec<f32>>>) -> Result<(cpal::Stream, u32, String)> {
+    let host = cpal::default_host();
+    let device = host.default_input_device().context("no microphone (no default input device)")?;
+    let name = device.name().unwrap_or_else(|_| "unknown".into());
+
+    let wanted = device.supported_input_configs()?.find(|c| {
+        c.channels() == 1
+            && c.sample_format() == SampleFormat::F32
+            && c.min_sample_rate().0 <= SAMPLE_RATE
+            && c.max_sample_rate().0 >= SAMPLE_RATE
+    });
+    let (config, format): (StreamConfig, SampleFormat) = match wanted {
+        Some(c) => (c.with_sample_rate(SampleRate(SAMPLE_RATE)).config(), SampleFormat::F32),
+        None => {
+            let d = device.default_input_config()?;
+            (d.config(), d.sample_format())
+        }
+    };
+    let channels = config.channels as usize;
+    let rate = config.sample_rate.0;
+    let err = |e| eprintln!("microphone error: {e}");
+
+    let stream = match format {
+        SampleFormat::F32 => device.build_input_stream(
+            &config,
+            move |data: &[f32], _| push_mono(&sink, data, channels, |s| s),
+            err,
+            None,
+        )?,
+        SampleFormat::I16 => device.build_input_stream(
+            &config,
+            move |data: &[i16], _| push_mono(&sink, data, channels, |s| s as f32 / 32768.0),
+            err,
+            None,
+        )?,
+        other => bail!("unsupported microphone sample format {other:?}"),
+    };
+    stream.play()?;
+    Ok((stream, rate, name))
+}
+
+fn push_mono<T: Copy>(sink: &Mutex<Vec<f32>>, data: &[T], channels: usize, to_f32: impl Fn(T) -> f32) {
+    let mut out = sink.lock().unwrap();
+    for frame in data.chunks(channels) {
+        out.push(frame.iter().map(|&s| to_f32(s)).sum::<f32>() / channels as f32);
+    }
+}
