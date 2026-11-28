@@ -143,6 +143,8 @@ What the nested runs taught (fixed):
   sentences, each typed at its pause (13.0 s, 22.7 s), the last one at the stop, 100 ms after it.
 - Pierre in Herdr (2026-11-28, before sentences were typed as they end): updates smooth, no
   flicker, no duplicates; GNOME's input source indicator does not change while dictating.
+- Pierre in Herdr after the change (2026-11-28): each sentence becomes normal text at the pause,
+  long dictations wrap, and typing on the keyboard during a dictation works.
 
 ## App test matrix
 
@@ -150,7 +152,7 @@ Dictate (or use `TypeText`, see README) into each, with French accents. To fill 
 
 | App | Toolkit | Result | Notes |
 |---|---|---|---|
-| Herdr (its terminal, running Claude Code) | GPUI | works | Pierre, 2026-11-28 |
+| Herdr (its terminal, running Claude Code) | GPUI | works, live text too | Pierre, 2026-11-28; no text around the cursor, so no automatic space between dictations |
 | WhatsApp Web in Firefox | GTK3 | works | Pierre, 2026-11-28 |
 | GNOME Text Editor | GTK4 | works | Pierre, 2026-11-28, shortcut and button |
 | Firefox | GTK3 | works | Pierre, 2026-11-28 |
