@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::component::button::*;
 use gpui_kit::component::progress::Progress;
+use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
     ActiveTheme, Disableable, Selectable, Sizable, Theme, ThemeMode, TitleBar, window_border, window_corner_radii,
@@ -445,7 +446,6 @@ impl Render for SettingsView {
         let page = div()
             .id("page")
             .flex_1()
-            .overflow_y_scroll()
             .p_6()
             .pt_2()
             .flex()
@@ -470,7 +470,9 @@ impl Render for SettingsView {
             .child(self.setting_row(t.shortcut, None, shortcut_control))
             .child(self.setting_row(t.keep_recordings, Some(t.keep_recordings_about), keep))
             .child(div().pt_4().child(self.setting_row(t.window_language, None, window_language)))
-            .when_some(self.notice.as_ref(), |d, (n, _)| d.child(div().pt_2().text_sm().text_color(rgb(ORANGE)).child(n.clone())));
+            .when_some(self.notice.as_ref(), |d, (n, _)| d.child(div().pt_2().text_sm().text_color(rgb(ORANGE)).child(n.clone())))
+            // A visible scrollbar: the page may not fit, and nothing else would say so.
+            .overflow_y_scrollbar();
         // GNOME draws no frame for Wayland apps: the window draws its own border (resizing by its
         // edges) and title bar (moving, double click to maximise, the window buttons).
         let radii = window_corner_radii(window, cx);
@@ -523,13 +525,17 @@ fn main() {
             theme.foreground = rgb(TEXT).into();
             theme.muted_foreground = rgb(MUTED).into();
             theme.border = rgb(OUTLINE).into();
+            theme.scrollbar_mode = gpui_kit::component::scroll::ScrollbarMode::Always;
             // Selected choices and primary buttons: Jaco's orange, dark text (as on the phone).
             theme.tokens.button_primary = Hsla::from(rgb(ORANGE)).into();
             theme.tokens.button_primary_active = Hsla::from(rgb(ORANGE)).into();
             theme.tokens.button_primary_hover = Hsla::from(rgb(0xFF9D68)).into();
             theme.tokens.button_primary_foreground = Hsla::from(rgb(0x2A1300)).into();
         }
-        let bounds = Bounds::centered(None, size(px(820.0), px(720.0)), cx);
+        // Tall enough for the whole page when the screen allows (at most 85 % of its height).
+        let screen = cx.primary_display().map(|d| d.bounds().size.height).unwrap_or(px(800.0));
+        let height = px(940.0).min(screen * 0.85);
+        let bounds = Bounds::centered(None, size(px(820.0), height), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_decorations: Some(WindowDecorations::Client),
