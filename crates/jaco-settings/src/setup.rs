@@ -12,13 +12,18 @@ const UUID: &str = "jaco@pbou.dev";
 pub const NVIDIA_BYTES: u64 = 1_487_960 + 838_976_088 + 86_175_028 + 901_892_424;
 const NVIDIA_ARCHIVES: [&str; 4] = ["cuda_cudart-", "libcublas-", "libcurand-", "cudnn-"];
 
-/// The login service exists (from the package, or scripts/autostart.sh).
+/// The login service exists (from the package, or scripts/autostart.sh), read or not yet by systemd.
 pub fn service_installed() -> bool {
-    Command::new("systemctl").args(["--user", "cat", "jaco.service"]).output().is_ok_and(|o| o.status.success())
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    [PathBuf::from("/usr/lib/systemd/user/jaco.service"), home.join(".config/systemd/user/jaco.service")]
+        .iter()
+        .any(|p| p.exists())
 }
 
 pub fn start_service() {
     std::thread::spawn(|| {
+        // Just after the package is installed, the user's systemd has not read the new unit yet.
+        let _ = Command::new("systemctl").args(["--user", "daemon-reload"]).status();
         let _ = Command::new("systemctl").args(["--user", "start", "jaco.service"]).status();
     });
 }
