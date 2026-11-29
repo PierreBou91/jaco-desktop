@@ -126,3 +126,17 @@ After a reboot the daemon would not start: the settings window (rebuilt alone) h
 `ui_language`, which the older daemon binary rejected, and systemd retried it every 5 s. Unknown
 settings are now logged and ignored. Lesson: rebuild the whole workspace (`cargo build --release`)
 before `scripts/autostart.sh restart`.
+
+## 2026-11-29: step D, the .deb package
+
+Built by `scripts/build-deb.sh` (no debug information, `dpkg-deb`, xz): 228 MB, 349 MB installed,
+more than the 130 MB estimated in the plan, because ONNX Runtime's CUDA part (267 MB) barely
+compresses. It carries sherpa-onnx and ONNX Runtime with its CUDA part; NVIDIA's own libraries stay
+a per-user download (not redistributed). Dependencies are computed from the binaries, except the
+CUDA part's (the NVIDIA driver), so a machine without an NVIDIA card can install it. The login
+service is enabled for all users; the per-user steps are the settings window's "Set up" section.
+The daemon stays up without a model ("nomodel"), and models go to `~/.local/share/jaco/models`
+(`models_dir` setting). ONNX Runtime's licence texts come from its 1.28.0 PyPI package: the 1.28.2
+sherpa-onnx ships is its own build, and Microsoft's repository was not found at its GitHub address.
+Checked in a clean Ubuntu 26.04 container: installs with its dependencies, no missing library,
+transcribes a FLEURS clip on the CPU (same 5.7 % WER as here), service enabled.

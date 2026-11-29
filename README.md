@@ -26,6 +26,17 @@ See `docs/plan-phase1.md` and `docs/plan-step3.md`; what was measured and decide
 | `assets/`, `third_party/` | Silero VAD (built into the daemon), the Inter font (built into the window), their licences. |
 | `docs/` | Plans, decisions, measurements, desktop integration notes, backlog. |
 
+## Install (Ubuntu, a package)
+
+```sh
+sudo apt install ./jaco_0.1.0_amd64.deb       # built with ./scripts/build-deb.sh
+```
+
+Then open "Jaco" in Activities: its "Set up" section downloads a model (and, with an NVIDIA card,
+NVIDIA's libraries), sets the keyboard shortcut and enables the top bar button (visible after the
+next login). The daemon starts at every login. `sudo apt remove jaco` removes it; models and
+settings stay in `~/.local/share/jaco` and `~/.config/jaco`.
+
 ## Build
 
 CPU only (works anywhere):
@@ -47,7 +58,8 @@ first: the crate copies its libraries next to the binary only when it rebuilds.
 
 ## Try it
 
-Models are sherpa-onnx packages in `~/models/stt` (or `$JACO_MODELS_DIR`):
+Models are sherpa-onnx packages in `~/.local/share/jaco/models` (the `models_dir` setting, or
+`$JACO_MODELS_DIR`, changes it):
 
 ```sh
 ./target/release/jaco fetch                   # the default, Parakeet v3 fp32 (2.5 GB, for the GPU)
@@ -141,9 +153,11 @@ Third-party files committed here keep their own licences (texts in `third_party/
 | Files | Origin | Licence |
 |---|---|---|
 | `assets/vad/silero_vad.onnx` | Silero VAD, Silero Team (the phone app's file) | MIT (`Silero-VAD-MIT.txt`) |
+| `third_party/licenses/` | Licence texts shipped in the package: sherpa-onnx (Apache 2.0), ONNX Runtime (MIT, with its third-party notices) | |
 | `assets/fonts/inter_*.ttf` | Inter, Rasmus Andersson (the phone app's files) | SIL Open Font License 1.1 (`Inter-OFL.txt`) |
 
-Dependencies fetched at build time keep their own licences:
+The package also carries sherpa-onnx's and ONNX Runtime's libraries (their licences in
+`/usr/share/doc/jaco/copyright`). Dependencies fetched at build time keep their own licences:
 sherpa-onnx (Apache 2.0), ONNX Runtime inside it (MIT), and Rust crates under MIT, Apache 2.0 or ISC
 (cpal, zbus, clap, anyhow, ctrlc, libloading, serde, toml, toml_edit, ureq, sha2), and GPUI with
 longbridge's gpui-kit for the window (Apache 2.0). `scripts/fetch-gpu-libs.sh` downloads NVIDIA's CUDA and

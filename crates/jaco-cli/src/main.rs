@@ -10,7 +10,7 @@ use jaco_core::engine::{EngineOptions, Provider, Transcriber};
 use jaco_core::{SAMPLE_RATE, audio, models, wer};
 
 #[derive(Parser)]
-#[command(name = "jaco", about = "Offline speech to text, desktop prototype")]
+#[command(name = "jaco", version, about = "Offline speech to text: try models, measure them, run the dictation daemon")]
 struct Cli {
     #[command(subcommand)]
     command: Command,

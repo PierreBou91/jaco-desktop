@@ -39,6 +39,20 @@ pub struct Strings {
     pub window_language: &'static str,
     pub system: &'static str,
     pub applied: &'static str,
+    pub setup: &'static str,
+    pub setup_daemon: &'static str,
+    pub setup_daemon_about: &'static str,
+    pub start: &'static str,
+    pub setup_model_about: &'static str,
+    pub use_it: &'static str,
+    pub setup_gpu: &'static str,
+    pub setup_gpu_about: &'static str,
+    pub setup_shortcut_about: &'static str,
+    pub set: &'static str,
+    pub setup_button: &'static str,
+    pub setup_button_about: &'static str,
+    pub enable: &'static str,
+    pub after_login: &'static str,
 }
 
 pub const EN: Strings = Strings {
@@ -80,6 +94,20 @@ pub const EN: Strings = Strings {
     window_language: "Window language",
     system: "System's",
     applied: "Saved: Jaco is starting again",
+    setup: "Set up",
+    setup_daemon: "Jaco is not running",
+    setup_daemon_about: "It starts by itself at login; start it now",
+    start: "Start",
+    setup_model_about: "Needed before you can dictate; downloaded once, kept on this computer",
+    use_it: "Use it",
+    setup_gpu: "Graphics card",
+    setup_gpu_about: "NVIDIA's libraries, to transcribe on your graphics card",
+    setup_shortcut_about: "To start and stop dictating from any app",
+    set: "Set",
+    setup_button: "Top bar button",
+    setup_button_about: "A microphone in the top bar: shows when Jaco listens",
+    enable: "Enable",
+    after_login: "Enabled: it appears after your next login",
 };
 
 pub const FR: Strings = Strings {
@@ -121,6 +149,20 @@ pub const FR: Strings = Strings {
     window_language: "Langue de la fenêtre",
     system: "Celle du système",
     applied: "Enregistré : Jaco redémarre",
+    setup: "Mise en route",
+    setup_daemon: "Jaco ne tourne pas",
+    setup_daemon_about: "Il démarre seul à l'ouverture de session ; le lancer maintenant",
+    start: "Lancer",
+    setup_model_about: "Nécessaire pour dicter ; téléchargé une fois, gardé sur cet ordinateur",
+    use_it: "L'utiliser",
+    setup_gpu: "Carte graphique",
+    setup_gpu_about: "Les bibliothèques de NVIDIA, pour transcrire sur votre carte graphique",
+    setup_shortcut_about: "Pour lancer et arrêter la dictée depuis n'importe quelle application",
+    set: "Choisir",
+    setup_button: "Bouton dans la barre du haut",
+    setup_button_about: "Un micro dans la barre du haut : montre quand Jaco écoute",
+    enable: "Activer",
+    after_login: "Activé : il apparaîtra à votre prochaine ouverture de session",
 };
 
 /// The window's language: the setting, or the system's (LANG, LC_ALL, LC_MESSAGES) when "auto".

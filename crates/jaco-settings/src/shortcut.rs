@@ -49,7 +49,7 @@ pub fn set(accelerator: &str) -> Result<()> {
 }
 
 /// GSettings' printed string list (`@as []` or `['/a/', '/b/']`) as paths.
-fn parse_list(s: &str) -> Vec<String> {
+pub(crate) fn parse_list(s: &str) -> Vec<String> {
     s.trim_start_matches("@as").trim().trim_start_matches('[').trim_end_matches(']')
         .split(',')
         .map(|p| p.trim().trim_matches('\'').to_string())

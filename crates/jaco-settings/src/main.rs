@@ -2,6 +2,7 @@
 //! reloads). Plan: docs/plan-step-c.md.
 
 mod daemon;
+mod setup;
 mod shortcut;
 mod strings;
 
@@ -46,6 +47,13 @@ fn eid(prefix: &str, id: &str) -> ElementId {
     ElementId::Name(format!("{prefix}-{id}").into())
 }
 
+#[derive(Clone, PartialEq)]
+enum GpuLibs {
+    Idle,
+    Running,
+    Failed(String),
+}
+
 #[derive(Clone)]
 enum Download {
     Running { done: u64, total: u64, cancel: Arc<AtomicBool> },
@@ -56,8 +64,12 @@ struct SettingsView {
     config_path: PathBuf,
     config: Config,
     models_dir: PathBuf,
-    /// This build can run on the GPU (the CUDA provider sits next to the binary).
+    /// Everything needed to run on the GPU is here (card, CUDA build, NVIDIA's libraries).
     gpu_build: bool,
+    /// NVIDIA's libraries being downloaded (scripts/fetch-gpu-libs.sh --nvidia-only).
+    gpu_libs: Arc<Mutex<GpuLibs>>,
+    /// The top bar extension is enabled in GNOME's settings.
+    extension_enabled: bool,
     watcher: Watcher,
     downloads: Arc<Mutex<HashMap<&'static str, Download>>>,
     shortcut: Option<String>,
@@ -73,10 +85,7 @@ impl SettingsView {
     fn new(raise: &'static AtomicBool, cx: &mut Context<Self>) -> Self {
         let config_path = config::default_path();
         let config = Config::load_or_create(&config_path).unwrap_or_default();
-        let gpu_build = std::env::current_exe()
-            .ok()
-            .and_then(|e| e.parent().map(|d| d.join("libonnxruntime_providers_cuda.so").exists()))
-            .unwrap_or(false);
+        let gpu_build = jaco_core::gpu::gpu_ready();
         // Redraw a few times a second: the daemon's state and download progress change on their own.
         cx.spawn(async move |this, cx| {
             loop {
@@ -92,6 +101,8 @@ impl SettingsView {
             config,
             models_dir: jaco_core::default_models_dir(),
             gpu_build,
+            gpu_libs: Arc::new(Mutex::new(GpuLibs::Idle)),
+            extension_enabled: setup::extension_enabled(),
             watcher: Watcher::start(),
             downloads: Default::default(),
             shortcut: shortcut::current(),
@@ -342,6 +353,141 @@ impl SettingsView {
             .child(control)
     }
 
+    /// The model this machine should start with: full precision on an NVIDIA card, else the compact
+    /// one on the CPU (the phone's).
+    fn suggested_model() -> &'static ModelSpec {
+        let gpu = jaco_core::gpu::nvidia_card() && jaco_core::gpu::cuda_build();
+        models::find(if gpu { "parakeet-v3-fp32" } else { "parakeet-v3" }).expect("in the catalog")
+    }
+
+    fn start_gpu_libs(&mut self) {
+        *self.gpu_libs.lock().unwrap() = GpuLibs::Running;
+        let state = self.gpu_libs.clone();
+        std::thread::spawn(move || {
+            let result = setup::fetch_nvidia_libs();
+            *state.lock().unwrap() = match result {
+                Ok(()) => {
+                    daemon::reload();
+                    GpuLibs::Idle
+                }
+                Err(e) => GpuLibs::Failed(format!("{e:#}")),
+            };
+        });
+    }
+
+    /// What is left to set up; nothing (None) once everything is in place.
+    fn setup_section(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let t = self.t();
+        let mut rows: Vec<AnyElement> = Vec::new();
+
+        // The daemon.
+        if self.watcher.get() == DaemonState::NotRunning && setup::service_installed() {
+            rows.push(
+                self.setting_row(t.setup_daemon, Some(t.setup_daemon_about), Button::new("start").label(t.start).primary().small().on_click(|_, _, _| setup::start_service()))
+                    .into_any_element(),
+            );
+        }
+
+        // The model.
+        let current = models::find(&self.config.model).ok();
+        let current_ready = current.is_some_and(|m| jaco_core::download::on_disk(m, &self.models_dir));
+        if !current_ready {
+            let spec = Self::suggested_model();
+            let downloading = self.downloads.lock().unwrap().contains_key(spec.id);
+            let gb = spec.source.as_ref().map(|s| s.size() as f64 / 1e9).unwrap_or(0.0);
+            let control: AnyElement = if jaco_core::download::on_disk(spec, &self.models_dir) {
+                Button::new("use-model").label(t.use_it).primary().small().on_click(cx.listener(move |this, _, _, cx| {
+                    if !spec.measured.is_some_and(|m| m.gpu) {
+                        let _ = config::set(&this.config_path, "provider", Setting::Text("cpu"));
+                    }
+                    this.choose_model(spec);
+                    cx.notify();
+                })).into_any_element()
+            } else if downloading {
+                div().text_sm().text_color(rgb(MUTED)).child(t.downloading).into_any_element()
+            } else {
+                Button::new("get-model").label(format!("{} {gb:.1} GB", t.download)).primary().small().on_click(cx.listener(move |this, _, _, cx| {
+                    this.start_download(spec);
+                    cx.notify();
+                })).into_any_element()
+            };
+            rows.push(self.setting_row(&format!("{}: {}", t.model, spec.name), Some(t.setup_model_about), control).into_any_element());
+        }
+
+        // NVIDIA's libraries, on a machine with an NVIDIA card and a build that can use them.
+        if jaco_core::gpu::nvidia_card() && jaco_core::gpu::cuda_build() && jaco_core::gpu::nvidia_libs_dir().is_none() {
+            let state = self.gpu_libs.lock().unwrap().clone();
+            let control: AnyElement = match state {
+                GpuLibs::Running => div()
+                    .flex().flex_row().items_center().gap_2()
+                    .child(div().text_sm().text_color(rgb(MUTED)).child(format!("{} {} %", t.downloading, setup::nvidia_progress_percent())))
+                    .child(div().w_24().child(Progress::new("gpu-libs").value(setup::nvidia_progress_percent() as f32)))
+                    .into_any_element(),
+                GpuLibs::Failed(e) => div()
+                    .flex().flex_row().items_center().gap_2()
+                    .child(div().text_sm().text_color(rgb(ERROR)).child(t.download_failed).id("gpu-failed").tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(e.clone()).build(w, cx)))
+                    .child(Button::new("gpu-retry").label(t.download).outline().small().on_click(cx.listener(|this, _, _, cx| { this.start_gpu_libs(); cx.notify(); })))
+                    .into_any_element(),
+                GpuLibs::Idle => Button::new("gpu-get")
+                    .label(format!("{} {:.1} GB", t.download, setup::NVIDIA_BYTES as f64 / 1e9))
+                    .primary().small()
+                    .on_click(cx.listener(|this, _, _, cx| { this.start_gpu_libs(); cx.notify(); }))
+                    .into_any_element(),
+            };
+            rows.push(self.setting_row(t.setup_gpu, Some(t.setup_gpu_about), control).into_any_element());
+        } else if self.gpu_libs.lock().unwrap().clone() == GpuLibs::Idle && !self.gpu_build && jaco_core::gpu::gpu_ready() {
+            self.gpu_build = true; // the libraries just arrived
+        }
+
+        // The shortcut.
+        if self.shortcut.is_none() {
+            rows.push(
+                self.setting_row(t.shortcut, Some(t.setup_shortcut_about), Button::new("set-shortcut").label(format!("{} Super+Alt+Space", t.set)).primary().small().on_click(cx.listener(|this, _, _, cx| {
+                    match shortcut::set("<Super><Alt>space") {
+                        Ok(()) => this.shortcut = Some("<Super><Alt>space".into()),
+                        Err(e) => this.notice = Some((format!("{e:#}"), Instant::now())),
+                    }
+                    cx.notify();
+                })))
+                .into_any_element(),
+            );
+        }
+
+        // The top bar button.
+        if !self.extension_enabled {
+            rows.push(
+                self.setting_row(t.setup_button, Some(t.setup_button_about), Button::new("enable-ext").label(t.enable).primary().small().on_click(cx.listener(|this, _, _, cx| {
+                    match setup::enable_extension() {
+                        Ok(()) => {
+                            this.extension_enabled = true;
+                            this.notice = Some((this.t().after_login.to_string(), Instant::now()));
+                        }
+                        Err(e) => this.notice = Some((format!("{e:#}"), Instant::now())),
+                    }
+                    cx.notify();
+                })))
+                .into_any_element(),
+            );
+        }
+
+        if rows.is_empty() {
+            return None;
+        }
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .mb_2()
+                .p_3()
+                .rounded_md()
+                .border_1()
+                .border_color(rgb(ORANGE))
+                .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(rgb(ORANGE)).child(t.setup.to_uppercase()))
+                .children(rows)
+                .into_any_element(),
+        )
+    }
+
     fn section(title: &str) -> impl IntoElement {
         div().pt_4().pb_1().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(rgb(MUTED)).child(title.to_uppercase())
     }
@@ -444,6 +590,7 @@ impl Render for SettingsView {
                 .into_any_element()
         };
 
+        let setup = self.setup_section(cx);
         let page = div()
             .id("page")
             .flex_1()
@@ -452,6 +599,7 @@ impl Render for SettingsView {
             .flex()
             .flex_col()
             .gap_1()
+            .when_some(setup, |d, s| d.child(s))
             .child(Self::section(t.model))
             .child(div().flex().flex_col().gap_2().children(rows))
             .child(div().text_xs().text_color(rgb(MUTED)).pt_1().child(t.measured_note))
