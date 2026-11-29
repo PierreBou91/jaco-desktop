@@ -29,8 +29,13 @@ See `docs/plan-phase1.md` and `docs/plan-step3.md`; what was measured and decide
 ## Install (Ubuntu, a package)
 
 ```sh
-sudo apt install ./jaco_0.1.0_amd64.deb       # built with ./scripts/build-deb.sh
+./scripts/install-deb.sh                      # from this repository: build, install or upgrade, restart
+sudo apt install ./jaco_<version>_amd64.deb   # a package built elsewhere (./scripts/build-deb.sh)
 ```
+
+Each build has its own increasing version (`0.1.0+git<commits>.<commit>`), so installing a newer
+one upgrades the installed one. `install-deb.sh` also restarts the daemon; a changed top bar button
+updates after the next login.
 
 Then open "Jaco" in Activities: its "Set up" section downloads a model (and, with an NVIDIA card,
 NVIDIA's libraries), sets the keyboard shortcut and enables the top bar button (visible after the

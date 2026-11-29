@@ -140,3 +140,11 @@ The daemon stays up without a model ("nomodel"), and models go to `~/.local/shar
 sherpa-onnx ships is its own build, and Microsoft's repository was not found at its GitHub address.
 Checked in a clean Ubuntu 26.04 container: installs with its dependencies, no missing library,
 transcribes a FLEURS clip on the CPU (same 5.7 % WER as here), service enabled.
+
+## 2026-11-29: updating the installed package
+
+Every build is versioned `<Cargo version>+git<commit count>.<commit>` (`.dirty` with uncommitted
+changes), checked with `dpkg --compare-versions` to increase from one commit to the next, so
+installing a newer build upgrades. `scripts/install-deb.sh` builds, installs (`sudo apt install`),
+reloads systemd and restarts the daemon; it says when the top bar button changed (next login).
+Later, an apt repository would let `apt upgrade` find new versions by itself.

@@ -10,7 +10,11 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
-VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+# Every build gets its own, increasing version, so installing it again upgrades: the Cargo version,
+# the number of commits, the commit (".dirty" when files are changed but not committed).
+BASE="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+VERSION="$BASE+git$(git rev-list --count HEAD).$(git rev-parse --short HEAD)"
+[ -z "$(git status --porcelain)" ] || VERSION="$VERSION.dirty"
 LIBS="${SHERPA_ONNX_LIB_DIR:-$HOME/.local/share/jaco/gpu-libs/lib}"
 # The libraries the package carries: sherpa-onnx and ONNX Runtime with its CUDA part. NVIDIA's own
 # libraries (cuBLAS, cuDNN, ...) are not redistributed: each user downloads them.
@@ -155,6 +159,7 @@ EOF
 chmod 755 "$PKG/DEBIAN/postinst" "$PKG/DEBIAN/prerm"
 
 mkdir -p dist
+rm -f dist/jaco_*.deb # one package at a time: each is about 230 MB
 dpkg-deb --root-owner-group -Zxz --build "$PKG" dist/ >/dev/null
 DEB="dist/jaco_${VERSION}_amd64.deb"
 echo "== built $DEB ($(du -h "$DEB" | cut -f1), installed $((SIZE_KB / 1024)) MB)"
