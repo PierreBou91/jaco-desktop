@@ -474,7 +474,9 @@ impl Render for SettingsView {
         // GNOME draws no frame for Wayland apps: the window draws its own border (resizing by its
         // edges) and title bar (moving, double click to maximise, the window buttons).
         let radii = window_corner_radii(window, cx);
-        window_border().child(
+        // No shadow zone: this GPUI build cannot make it see-through on Wayland, so it showed as a
+        // black frame; resizing grabs the window's own edge instead.
+        window_border().shadow_size(px(0.0)).child(
             div()
                 .id("root")
                 .track_focus(&self.focus)
@@ -521,13 +523,16 @@ fn main() {
             theme.foreground = rgb(TEXT).into();
             theme.muted_foreground = rgb(MUTED).into();
             theme.border = rgb(OUTLINE).into();
+            // Selected choices and primary buttons: Jaco's orange, dark text (as on the phone).
+            theme.tokens.button_primary = Hsla::from(rgb(ORANGE)).into();
+            theme.tokens.button_primary_active = Hsla::from(rgb(ORANGE)).into();
+            theme.tokens.button_primary_hover = Hsla::from(rgb(0xFF9D68)).into();
+            theme.tokens.button_primary_foreground = Hsla::from(rgb(0x2A1300)).into();
         }
         let bounds = Bounds::centered(None, size(px(820.0), px(720.0)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_decorations: Some(WindowDecorations::Client),
-            // The border's shadow zone must be see-through, not drawn black.
-            window_background: WindowBackgroundAppearance::Transparent,
             window_min_size: Some(size(px(640.0), px(480.0))),
             app_id: Some("dev.pbou.Jaco.Settings".into()),
             ..TitleBar::window_options()
