@@ -210,6 +210,7 @@ impl SettingsView {
             DaemonState::NotRunning => (t.not_running.to_string(), MUTED),
             DaemonState::Running { state, message } => match state.as_str() {
                 "loading" => (t.loading.to_string(), MUTED),
+                "nomodel" => (t.no_model.to_string(), MUTED),
                 "recording" => (t.listening.to_string(), ORANGE),
                 "transcribing" => (t.transcribing.to_string(), ORANGE),
                 "error" => (format!("{}: {message}", t.error), ERROR),

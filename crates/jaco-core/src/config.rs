@@ -25,6 +25,8 @@ pub struct Config {
     pub live_text: bool,
     /// The settings window's language: "auto" (the system's), "en" or "fr".
     pub ui_language: String,
+    /// Where models are kept; empty: ~/.local/share/jaco/models. "~/" is the home folder.
+    pub models_dir: String,
 }
 
 impl Default for Config {
@@ -38,6 +40,7 @@ impl Default for Config {
             save_audio: false,
             live_text: true,
             ui_language: "auto".into(),
+            models_dir: String::new(),
         }
     }
 }
@@ -70,6 +73,19 @@ live_text = true
 # computer), to compare models on your own voice with scripts/compare.sh. Delete them when done.
 save_audio = false
 "#;
+
+/// The models folder this setting names: "~/" expanded, empty meaning the standard place.
+pub fn models_dir(setting: &str) -> PathBuf {
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    match setting.trim() {
+        "" => std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".local/share")).join("jaco/models"),
+        "~" => home,
+        s => match s.strip_prefix("~/") {
+            Some(rest) => home.join(rest),
+            None => PathBuf::from(s),
+        },
+    }
+}
 
 pub fn default_path() -> PathBuf {
     let base = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| {
@@ -105,7 +121,7 @@ impl Config {
 /// Settings in the text that this version does not know.
 pub fn unknown_keys(text: &str) -> Vec<String> {
     const KNOWN: &[&str] =
-        &["model", "provider", "language", "threads", "sounds", "save_audio", "live_text", "ui_language"];
+        &["model", "provider", "language", "threads", "sounds", "save_audio", "live_text", "ui_language", "models_dir"];
     let Ok(table) = text.parse::<toml::Table>() else { return Vec::new() };
     table.keys().filter(|k| !KNOWN.contains(&k.as_str())).cloned().collect()
 }
@@ -152,8 +168,8 @@ mod tests {
         let c: Config = toml::from_str(TEMPLATE).unwrap();
         let d = Config::default();
         assert_eq!(
-            (c.model, c.provider, c.language, c.threads, c.sounds, c.save_audio, c.live_text, c.ui_language),
-            (d.model, d.provider, d.language, d.threads, d.sounds, d.save_audio, d.live_text, d.ui_language)
+            (c.model, c.provider, c.language, c.threads, c.sounds, c.save_audio, c.live_text, c.ui_language, c.models_dir),
+            (d.model, d.provider, d.language, d.threads, d.sounds, d.save_audio, d.live_text, d.ui_language, d.models_dir)
         );
     }
 

@@ -14,11 +14,16 @@ pub mod wer;
 /// Audio everywhere in Jaco is 16 kHz mono f32 in [-1, 1].
 pub const SAMPLE_RATE: u32 = 16_000;
 
-/// Where the sherpa-onnx model packages live: `$JACO_MODELS_DIR`, else `~/models/stt`.
+/// Where the model packages live: `$JACO_MODELS_DIR`, else the settings file's `models_dir`, else
+/// `~/.local/share/jaco/models`.
 pub fn default_models_dir() -> std::path::PathBuf {
     if let Some(d) = std::env::var_os("JACO_MODELS_DIR") {
         return d.into();
     }
-    let home = std::env::var_os("HOME").unwrap_or_default();
-    std::path::PathBuf::from(home).join("models/stt")
+    let setting = std::fs::read_to_string(config::default_path())
+        .ok()
+        .and_then(|t| toml::from_str::<config::Config>(&t).ok())
+        .map(|c| c.models_dir)
+        .unwrap_or_default();
+    config::models_dir(&setting)
 }

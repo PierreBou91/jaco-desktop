@@ -4,7 +4,7 @@
 //!   `gdbus call --session --dest dev.pbou.Jaco --object-path /dev/pbou/Jaco --method dev.pbou.Jaco.Toggle`.
 //! - `Reload()`: start again with the settings file as it is now.
 //! - `TypeText(s)`: deliver this text as if it had been dictated (testing, e.g. accents per app).
-//! - `State` property ("loading", "idle", "recording", "transcribing", "error"), with change signals, for the
+//! - `State` property ("loading", "idle", "recording", "transcribing", "error", "nomodel"), with change signals, for the
 //!   top bar button. "error" lasts 5 seconds; `LastMessage` then says what went wrong.
 
 use std::sync::mpsc::Sender;

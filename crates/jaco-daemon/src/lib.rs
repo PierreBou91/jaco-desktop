@@ -102,7 +102,14 @@ where
         control.set_state("error", &message);
         *error_until = Some(Instant::now() + ERROR_SHOWN);
     };
-    let rest = || if model.is_ready() { "idle" } else { "loading" };
+    // Set when the model could not load (none downloaded yet, files missing): the daemon stays up
+    // and says so, rather than failing in a loop under systemd.
+    let mut model_problem: Option<String> = None;
+    let rest = |problem: &Option<String>| match (model.is_ready(), problem) {
+        (true, _) => "idle",
+        (false, Some(_)) => "nomodel",
+        (false, None) => "loading",
+    };
 
     loop {
         let event = match error_until {
@@ -111,7 +118,7 @@ where
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     error_until = None;
                     if session.is_none() {
-                        control.set_state(rest(), "");
+                        control.set_state(rest(&model_problem), model_problem.as_deref().unwrap_or(""));
                     }
                     continue;
                 }
@@ -141,8 +148,15 @@ where
                 }
                 continue;
             }
-            // A model that does not load ends the daemon, with its error.
-            Event::Loaded(Err(e)) => return Err(anyhow::anyhow!("the model did not load: {e}")),
+            Event::Loaded(Err(e)) => {
+                let message = format!("no model ready, open Jaco's settings to download one ({e})");
+                log(&message);
+                if session.is_none() && error_until.is_none() {
+                    control.set_state("nomodel", &message);
+                }
+                model_problem = Some(message);
+                continue;
+            }
             Event::TypeText(text) => {
                 // A test hook: delivered and reported like a dictation's text.
                 match sink.deliver(&text) {
@@ -159,6 +173,9 @@ where
         }
 
         match session.take() {
+            None if model_problem.is_some() => {
+                fail(model_problem.clone().unwrap_or_default(), &mut error_until);
+            }
             None => {
                 error_until = None;
                 cue(Cue::Start);
@@ -198,7 +215,7 @@ where
                 cue(Cue::Stop);
                 control.set_state("transcribing", "");
                 match finish(s, live, &slot, at, &mut sink) {
-                    Ok(()) => control.set_state(rest(), ""),
+                    Ok(()) => control.set_state(rest(&model_problem), ""),
                     Err(message) => fail(message, &mut error_until),
                 }
                 if reload_after {

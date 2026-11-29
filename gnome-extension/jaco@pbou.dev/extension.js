@@ -32,6 +32,7 @@ const LOOKS = {
     recording: {color: ORANGE, opacity: 255, pulse: false, tip: 'Jaco is listening: click to stop'},
     transcribing: {color: ORANGE, opacity: 255, pulse: true, tip: 'Jaco is transcribing'},
     error: {color: RED, opacity: 255, pulse: false, tip: null}, // tip: the daemon's message
+    nomodel: {color: null, opacity: 110, pulse: false, tip: 'Jaco has no model yet: right click to open its settings'},
 };
 
 const JacoButton = GObject.registerClass(

@@ -32,7 +32,14 @@ pub fn preload() -> Result<()> {
 }
 
 fn load_all() -> Result<()> {
-    let dir = lib_dir()?;
+    let dir = nvidia_libs_dir().with_context(|| {
+        format!(
+            "CUDA was asked for but NVIDIA's libraries are not there (next to {}, or in {}): \
+             download them from Jaco's settings, or with scripts/fetch-gpu-libs.sh",
+            lib_dir().map(|d| d.display().to_string()).unwrap_or_default(),
+            user_libs_dir().display()
+        )
+    })?;
     for name in LIBS {
         let path = dir.join(name);
         // SAFETY: these are NVIDIA's and ONNX Runtime's own libraries; loading them runs their
@@ -47,6 +54,33 @@ fn load_all() -> Result<()> {
         std::mem::forget(lib); // keep it loaded for the life of the process
     }
     Ok(())
+}
+
+/// Where a user's copy of NVIDIA's libraries goes (`scripts/fetch-gpu-libs.sh`).
+pub fn user_libs_dir() -> PathBuf {
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".local/share")).join("jaco/gpu-libs/lib")
+}
+
+/// The folder holding NVIDIA's libraries: next to the binary (a development build), else the
+/// user's copy. None if neither has them.
+pub fn nvidia_libs_dir() -> Option<PathBuf> {
+    [lib_dir().ok(), Some(user_libs_dir())].into_iter().flatten().find(|d| d.join(LIBS[0]).exists())
+}
+
+/// This build carries ONNX Runtime's CUDA part (it sits next to the binary).
+pub fn cuda_build() -> bool {
+    lib_dir().is_ok_and(|d| d.join("libonnxruntime_providers_cuda.so").exists())
+}
+
+/// An NVIDIA card with its driver is present.
+pub fn nvidia_card() -> bool {
+    Path::new("/proc/driver/nvidia/version").exists()
+}
+
+/// Everything needed to run on the GPU is here.
+pub fn gpu_ready() -> bool {
+    nvidia_card() && cuda_build() && nvidia_libs_dir().is_some()
 }
 
 fn lib_dir() -> Result<PathBuf> {

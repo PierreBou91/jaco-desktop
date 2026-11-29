@@ -10,6 +10,10 @@
 set -euo pipefail
 
 DEST="${JACO_GPU_LIBS:-$HOME/.local/share/jaco/gpu-libs}"
+# --nvidia-only: only NVIDIA's libraries (an installed package already carries the CUDA build of
+# sherpa-onnx and ONNX Runtime).
+NVIDIA_ONLY=false
+[ "${1:-}" = "--nvidia-only" ] && NVIDIA_ONLY=true
 NV=https://developer.download.nvidia.com/compute
 SHERPA=sherpa-onnx-v2.0.3-cuda-13.x-cudnn-9.x-onnxruntime1.28.2-linux-x64-gpu
 
@@ -25,6 +29,7 @@ ARCHIVES=(
 mkdir -p "$DEST/dl" "$DEST/lib"
 for entry in "${ARCHIVES[@]}"; do
   read -r url sha <<<"$entry"
+  if $NVIDIA_ONLY && [[ "$url" == *sherpa-onnx* ]]; then continue; fi
   file="$DEST/dl/$(basename "$url")"
   if ! { [ -f "$file" ] && echo "$sha  $file" | sha256sum -c --quiet; }; then
     echo "downloading $(basename "$url")"
