@@ -7,7 +7,7 @@ use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct Config {
     /// A model id from `jaco models`.
     pub model: String,
@@ -90,11 +90,24 @@ impl Config {
         }
         let text = std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
         let config: Config = toml::from_str(&text).with_context(|| format!("in {}", path.display()))?;
+        // A setting this version does not know (a typo, or one a newer version wrote) is reported,
+        // not fatal: a daemon that refuses to start over a stray line is worse than one ignoring it.
+        for key in unknown_keys(&text) {
+            eprintln!("[jaco] warning: {}: unknown setting {key:?}, ignored", path.display());
+        }
         if config.provider != "cuda" && config.provider != "cpu" {
             bail!("in {}: provider must be \"cuda\" or \"cpu\", not {:?}", path.display(), config.provider);
         }
         Ok(config)
     }
+}
+
+/// Settings in the text that this version does not know.
+pub fn unknown_keys(text: &str) -> Vec<String> {
+    const KNOWN: &[&str] =
+        &["model", "provider", "language", "threads", "sounds", "save_audio", "live_text", "ui_language"];
+    let Ok(table) = text.parse::<toml::Table>() else { return Vec::new() };
+    table.keys().filter(|k| !KNOWN.contains(&k.as_str())).cloned().collect()
 }
 
 /// A value for [`set`].
@@ -161,7 +174,11 @@ mod tests {
     }
 
     #[test]
-    fn a_typo_is_an_error() {
-        assert!(toml::from_str::<Config>("modle = \"x\"").is_err());
+    fn a_typo_is_reported_not_fatal() {
+        let text = "modle = \"x\"\nsounds = false";
+        let c: Config = toml::from_str(text).unwrap();
+        assert!(!c.sounds);
+        assert_eq!(unknown_keys(text), vec!["modle".to_string()]);
+        assert!(unknown_keys(TEMPLATE).is_empty(), "the template uses only known settings");
     }
 }

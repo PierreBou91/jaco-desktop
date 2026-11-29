@@ -119,3 +119,10 @@ terminals only (Herdr does not identify as one), and keeping the whole dictation
 - One window at a time (`dev.pbou.Jaco.Settings` on the session bus; a second launch raises it).
 - Opened from Activities (`scripts/desktop-entry.sh`) and by a right click on the top bar button:
   directly, rather than through a menu as planned, which would have taken focus for one item.
+
+## 2026-11-29: an unknown setting is a warning, not a stop
+
+After a reboot the daemon would not start: the settings window (rebuilt alone) had added
+`ui_language`, which the older daemon binary rejected, and systemd retried it every 5 s. Unknown
+settings are now logged and ignored. Lesson: rebuild the whole workspace (`cargo build --release`)
+before `scripts/autostart.sh restart`.
