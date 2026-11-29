@@ -148,3 +148,8 @@ changes), checked with `dpkg --compare-versions` to increase from one commit to 
 installing a newer build upgrades. `scripts/install-deb.sh` builds, installs (`sudo apt install`),
 reloads systemd and restarts the daemon; it says when the top bar button changed (next login).
 Later, an apt repository would let `apt upgrade` find new versions by itself.
+
+Installed on Pierre's machine on 2026-11-29 (`0.1.0+git17.5b9b773`) in place of the development
+setup: the settings window's "Set up" offered Start and the top bar button; the packaged daemon
+(`/usr/lib/jaco/jaco`) runs Parakeet fp32 on the GPU with NVIDIA's libraries from
+`~/.local/share/jaco/gpu-libs`, live text on, text typed 85 ms after the stop.
