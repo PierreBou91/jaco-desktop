@@ -1,6 +1,7 @@
 # Step D plan: a .deb package
 
-Status: approved on 2026-11-29 with the recommended answers to Q1 to Q4. Format chosen: `.deb` (Q4 of
+Status: approved on 2026-11-29 with the recommended answers to Q1 to Q4. Done the same day:
+installed on Pierre's machine, daemon and top bar button back after a login (see `decisions.md`). Format chosen: `.deb` (Q4 of
 `plan-next.md`).
 
 Goal: install Jaco on an Ubuntu machine (a laptop included) with `sudo apt install ./jaco_*.deb`,
