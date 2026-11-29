@@ -34,6 +34,12 @@ const MUTED: u32 = 0xBDB5AD;
 const OUTLINE: u32 = 0x45403B;
 const ERROR: u32 = 0xFFB4AB;
 
+/// One option of a segmented choice: the selected one filled with the accent, the others outlined.
+fn choice(id: &str, label: &str, selected: bool) -> Button {
+    let b = Button::new(ElementId::Name(id.to_string().into())).label(label.to_string()).selected(selected);
+    if selected { b.primary() } else { b.outline() }
+}
+
 /// An element id made of a prefix and a model id.
 fn eid(prefix: &str, id: &str) -> ElementId {
     ElementId::Name(format!("{prefix}-{id}").into())
@@ -355,10 +361,9 @@ impl Render for SettingsView {
         // Runs on.
         let cuda = self.config.provider == "cuda";
         let runs_on = ButtonGroup::new("provider")
-            .outline()
             .small()
-            .child(Button::new("cuda").label("GPU").selected(cuda).disabled(!self.gpu_build))
-            .child(Button::new("cpu").label("CPU").selected(!cuda))
+            .child(choice("cuda", "GPU", cuda).disabled(!self.gpu_build))
+            .child(choice("cpu", "CPU", !cuda))
             .on_click(cx.listener(|this, sel: &Vec<usize>, _, cx| {
                 let p = if sel.first() == Some(&0) { "cuda" } else { "cpu" };
                 if this.config.provider != p {
@@ -379,9 +384,9 @@ impl Render for SettingsView {
             _ => "auto",
         }).collect();
         let current_lang = self.config.language.clone();
-        let mut language = ButtonGroup::new("language").outline().small();
+        let mut language = ButtonGroup::new("language").small();
         for (code, label) in &choices {
-            language = language.child(Button::new(*code).label(label.to_string()).selected(current_lang == *code));
+            language = language.child(choice(code, label, current_lang == *code));
         }
         let language = language.on_click(cx.listener(move |this, sel: &Vec<usize>, _, cx| {
             if let Some(code) = sel.first().and_then(|i| codes.get(*i))
@@ -395,11 +400,10 @@ impl Render for SettingsView {
         // Window language.
         let ui = self.config.ui_language.clone();
         let window_language = ButtonGroup::new("ui-language")
-            .outline()
             .small()
-            .child(Button::new("ui-auto").label(t.system).selected(ui == "auto"))
-            .child(Button::new("ui-en").label("English").selected(ui == "en"))
-            .child(Button::new("ui-fr").label("Français").selected(ui == "fr"))
+            .child(choice("ui-auto", t.system, ui == "auto"))
+            .child(choice("ui-en", "English", ui == "en"))
+            .child(choice("ui-fr", "Français", ui == "fr"))
             .on_click(cx.listener(|this, sel: &Vec<usize>, _, cx| {
                 let v = ["auto", "en", "fr"][sel.first().copied().unwrap_or(0).min(2)];
                 this.apply("ui_language", Setting::Text(v), false);
@@ -495,7 +499,8 @@ fn main() {
     let Some(raise) = daemon::single_instance() else {
         return; // the window is already open: it was asked to come forward
     };
-    gpui_kit::application().run(move |cx| {
+    // The component icons (the window buttons among them) come from gpui-kit's asset set.
+    gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
         gpui_kit::init(cx);
         let fonts: Vec<Cow<'static, [u8]>> = vec![
             Cow::Borrowed(include_bytes!("../../../assets/fonts/inter_regular.ttf")),
@@ -521,6 +526,8 @@ fn main() {
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_decorations: Some(WindowDecorations::Client),
+            // The border's shadow zone must be see-through, not drawn black.
+            window_background: WindowBackgroundAppearance::Transparent,
             window_min_size: Some(size(px(640.0), px(480.0))),
             app_id: Some("dev.pbou.Jaco.Settings".into()),
             ..TitleBar::window_options()
