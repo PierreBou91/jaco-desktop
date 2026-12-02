@@ -17,8 +17,8 @@ Parked ideas and open questions, not scheduled. The next steps themselves are pl
 
 ## Measurements to make
 
-- The best CPU thread count on the 7950X3D (8 was a guess; the phone found 4 best).
-- GPU memory per model; CPU speed of Parakeet fp32 (the laptop question).
+- The best CPU thread count on other processors (on the 7950X3D, 8 is best: 16 gains nothing).
+- GPU memory per model (CPU speed of Parakeet fp32: measured 2026-12-02, see measurements).
 - WER rule: numbers ("1 400" against "1400", "deux mille dix" against "2010") count as errors.
   Consider normalising numbers before scoring, as an extra column so phone numbers stay comparable.
 - The microphone path resamples with sherpa-onnx's linear resampler when the device does not offer

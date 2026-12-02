@@ -114,3 +114,20 @@ recording was then replayed through each model with `scripts/compare.sh` (GPU, c
 
 Live, Whisper large-v3 dropped one word ("dis") that the replay of the same audio kept: live and
 replay should cut the same way; to investigate.
+
+## 2026-12-02: Parakeet v3 full precision on the CPU
+
+The question for a machine without a GPU (a laptop, a server). Ryzen 9 7950X3D (16 cores, boost
+off), `jaco transcribe -p cpu --vad`, the 30 French clips and the 3.5-minute French file:
+
+| Model | Threads | WER clips | RTF clips | 3.5 min file |
+|---|---|---|---|---|
+| Parakeet v3 fp32 | 4 | 4.9 % | 0.045 | 10.4 s, 5.9 % |
+| Parakeet v3 fp32 | 8 | 4.9 % | 0.028 | 6.4 s, 5.9 % |
+| Parakeet v3 fp32 | 16 | 4.9 % | 0.028 | 6.5 s, 5.9 % |
+| Parakeet v3 int8 | 8 | 7.8 % | 0.027 | 6.1 s, 7.3 % |
+
+On this processor full precision costs nothing in speed on the CPU (about 0.28 s for 10 s of speech)
+and makes about 40 % fewer errors than int8; past 8 threads nothing is gained. The GPU stays 2.5
+times faster (RTF 0.011). Not measured: other processors (older ones without AVX-512 may be
+slower), several dictations at once, memory (the fp32 files are 2.5 GB).
