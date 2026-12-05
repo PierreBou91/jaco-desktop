@@ -1,7 +1,8 @@
 # Jaco desktop: next steps after phase 1
 
 Status: approved on 2026-11-28 with the recommended answers to Q1 to Q3 (Q4 left for step D).
-Steps A to D done (2026-11-28 and 29); step E (Windows, then macOS) not started.
+Steps A to D done (2026-11-28 and 29); step E (Windows, then macOS) not started, macOS research
+note written (`research-macos.md`, 2026-12-04).
 
 Phase 1 is done: dictation into any app on GNOME, from a shortcut or a top bar button, dictations of
 any length, Parakeet v3 fp32 on the GPU by default. Below, the next steps in the order I recommend.

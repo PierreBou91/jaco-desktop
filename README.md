@@ -7,6 +7,10 @@ Phase 1, done on 2026-11-28: dictation on Linux (GNOME on Wayland, through an IB
 from a keyboard shortcut or a top bar button, dictations of any length, several models measured.
 See `docs/plan-phase1.md` and `docs/plan-step3.md`; what was measured and decided is in `docs/`.
 
+Since then (`docs/plan-next.md`): the daemon starts at login, live text while you speak, a settings
+window, a `.deb` package. Next, Windows and macOS (research first: `docs/research-macos.md`).
+Coding agents: start with `AGENTS.md`.
+
 ## Layout
 
 | Path | What |
