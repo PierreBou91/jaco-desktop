@@ -1,6 +1,6 @@
 # Research: Jaco desktop on macOS
 
-Status: research only, 2026-12-04 (plan-next step E). No code changed, nothing built on a Mac.
+Status: research only, 2026-12-04 (plan-next step E). Update 2026-12-05: Pierre has a Mac, model unknown (Apple Silicon or Intel?); to ask next session. The Mac known on the Linux desktop is the SSH host `bipmac`, an Intel Mac capped at Xcode 16.2 (Bip iOS bench). No code changed, nothing built on a Mac.
 Each claim is marked **checked** (read in this repository, in a crate's source, in a downloaded
 binary, or on the page linked) or **guess** (from memory or reasoning, to confirm on a Mac).
 
@@ -181,5 +181,5 @@ builds the CLI, transcribes a FLEURS clip, and tries paste into TextEdit (risks 
 C, D (dictation works from the hotkey), F, G, I; E when daily use asks for it; H only to share;
 J last, after its spike, if in-field live text matters as much as on Linux.
 
-Not checked here: Intel Macs (sherpa-onnx ships `osx-x64` too, but slower CPUs), the minimum
+Not checked here (and now relevant, see the status line): Intel Macs (sherpa-onnx ships `osx-x64` too, but slower CPUs), the minimum
 macOS version to support (macOS 14 suggested, guess), and Windows (a separate note).

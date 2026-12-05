@@ -25,9 +25,11 @@ github.com/PierreBou91/jaco-desktop, Apache 2.0.
 
 1. Pierre was asked whether to start step E now or use Jaco day to day first (recommended: use it
    first and note what bothers him). No answer yet: do not start step E without his go.
-2. Pierre was asked whether he has a Mac. Without one, the only macOS work worth doing is piece A
-   of `research-macos.md`: portability fixes plus a GitHub Actions macOS job that builds and
-   benchmarks Parakeet on an M1 runner.
+2. Pierre has a Mac (answered 2026-12-05). Open question for the next session: which model, Apple
+   Silicon or Intel? Not recorded. The only Mac known on this machine is the SSH host `bipmac`, an
+   Intel MacBook Pro used as the Bip iOS bench, capped at Xcode 16.2 (see
+   `~/ai-memory/lessons/bip/bip-ios-bench.md`); it may or may not be the one meant. The answer
+   decides the plan: `research-macos.md` assumes Apple Silicon and did not check Intel.
 3. A Windows research note like the macOS one, when step E starts.
 
 ## Working with Pierre
